@@ -1,0 +1,52 @@
+# --- IntelliJ IDEA / JetBrains ---
+.idea/
+*.iml
+*.iws
+*.ipr
+out/
+cmake-build-*/
+.idea_modules/
+
+# --- VS Code ---
+.vscode/*
+!.vscode/settings.json
+!.vscode/tasks.json
+!.vscode/launch.json
+!.vscode/extensions.json
+!.vscode/*.code-snippets
+*.code-workspace
+.history/
+*.vsix
+
+# --- OS ---
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+
+# --- Logs & temp ---
+*.log
+logs/
+*.tmp
+*.swp
+*.swo
+*~
+
+# --- Env & secrets ---
+.env
+.env.*
+!.env.example
+
+# --- Dependencies & build output ---
+node_modules/
+dist/
+build/
+target/
+.gradle/
+__pycache__/
+*.pyc
+.venv/
+venv/
