@@ -1,10 +1,11 @@
-"""Budowanie łańcucha GStreamer + Intel DL Streamer dla Etapu A."""
+"""Budowanie łańcucha GStreamer + Intel DL Streamer (Etap A oraz tryb Strobe z gvatrack + gvapython)."""
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
-from detection.config import StageAConfig
+from detection.config import PipelineConfig, StageAConfig
 
 
 def pick_h264_encoder(prefer_hw: bool = False) -> tuple[str, str]:
@@ -42,18 +43,23 @@ def pick_h264_encoder(prefer_hw: bool = False) -> tuple[str, str]:
     raise RuntimeError(f"Brak dostępnego enkodera wideo w GStreamerze (sprawdzono: {tried}).")
 
 
-def build_gvadetect_element(cfg: StageAConfig) -> str:
+def _resolve_preprocess_backend(device: str, configured: str | None) -> str | None:
+    if configured:
+        return configured
+    device_upper = device.upper()
+    if device_upper == "CPU":
+        return "opencv"
+    if device_upper == "GPU":
+        return "va-surface-sharing"
+    if device_upper == "NPU":
+        return "va"
+    return None
+
+
+def build_gvadetect_element(cfg: PipelineConfig) -> str:
     """Buduje konfigurację wtyczki gvadetect dla lokalnego modelu OpenVINO IR."""
     vm = cfg.vehicle_model
-    backend = vm.pre_process_backend
-    if not backend:
-        device_upper = vm.device.upper()
-        if device_upper == "CPU":
-            backend = "opencv"
-        elif device_upper == "GPU":
-            backend = "va-surface-sharing"
-        elif device_upper == "NPU":
-            backend = "va"
+    backend = _resolve_preprocess_backend(vm.device, vm.pre_process_backend)
 
     parts = [
         f'gvadetect model="{vm.xml.expanduser().resolve()}"',
@@ -69,38 +75,125 @@ def build_gvadetect_element(cfg: StageAConfig) -> str:
     return " ".join(parts)
 
 
-def build_stage_a_pipeline(
-    cfg: StageAConfig,
+def build_gvatrack_element(cfg: PipelineConfig) -> str:
+    """Buduje konfigurację wtyczki gvatrack (nadawanie object_id między klatkami)."""
+    return f"gvatrack tracking-type={cfg.tracker.tracking_type}"
+
+
+def build_gvaclassify_element(cfg: PipelineConfig) -> str:
+    """Buduje konfigurację wtyczki gvaclassify dla lokalnego klasyfikatora ROI (ResNet-18 / CNN)."""
+    clf = cfg.classifier
+    assert clf.xml is not None and clf.model_proc is not None
+    backend = _resolve_preprocess_backend(clf.device, clf.pre_process_backend)
+
+    parts = [
+        f'gvaclassify model="{clf.xml.expanduser().resolve()}"',
+        f'model-proc="{clf.model_proc.expanduser().resolve()}"',
+        f"object-class={clf.object_class}",
+        "inference-region=roi-list",
+        f"device={clf.device}",
+        f"nireq={clf.nireq}",
+        f"reclassify-interval={clf.reclassify_interval}",
+    ]
+    if backend:
+        parts.append(f"pre-process-backend={backend}")
+    return " ".join(parts)
+
+
+def build_strobe_gvapython_element(
+    config_path: Path | None = None,
+    json_out: Path | None = None,
+    strict_spec: bool = False,
+    show_passive: bool = False,
+    classifier_enabled: bool = False,
+    classifier_threshold: float = 0.50,
+    classifier_ema_alpha: float = 0.45,
+    classifier_positive_label: str = "emergency",
+    classify_only: bool = False,
+) -> str:
+    """Buduje element gvapython wywołujący StrobePipelineNode (weryfikacja klasyfikatora + HSV/FFT + NMS + JSON)."""
+    module_path = (Path(__file__).resolve().parent / "strobe_node.py").resolve()
+    kwargs_payload = {
+        "config_path": str(config_path.expanduser().resolve()) if config_path else "",
+        "json_out": str(json_out.expanduser().resolve()) if json_out else "",
+        "strict_spec": bool(strict_spec),
+        "show_passive": bool(show_passive),
+        "classifier_enabled": bool(classifier_enabled),
+        "classifier_threshold": float(classifier_threshold),
+        "classifier_ema_alpha": float(classifier_ema_alpha),
+        "classifier_positive_label": str(classifier_positive_label),
+        "classify_only": bool(classify_only),
+    }
+    kwarg_json = json.dumps(kwargs_payload, separators=(",", ":"))
+    kwarg_escaped = kwarg_json.replace('"', '\\"')
+    return (
+        f'gvapython module="{module_path}" '
+        f"class=StrobePipelineNode function=process_frame "
+        f'kwarg="{kwarg_escaped}"'
+    )
+
+
+def build_pipeline(
+    cfg: PipelineConfig,
     input_mp4: Path,
     output_mp4: Path | None = None,
+    json_out: Path | None = None,
+    config_path: Path | None = None,
     display: bool = False,
     benchmark: bool = False,
+    stage_override: str | None = None,
     encoder_override: tuple[str, str] | None = None,
 ) -> str:
-    """Tworzy kompletny łańcuch potoku Intel DL Streamer dla Etapu A.
-
-    Przepływ:
-      filesrc (MP4) -> decodebin3 -> videoconvert (BGRx) -> queue
-      -> gvadetect (lokalny OpenVINO IR) -> queue
-      -> gvawatermark -> gvafpscounter -> wyjście (MP4 / okno / fakesink)
-    """
+    """Tworzy kompletny łańcuch potoku Intel DL Streamer dla wybranego etapu ('a', 'classify' lub 'strobe')."""
+    stage = (stage_override or cfg.stage).lower()
     input_resolved = input_mp4.expanduser().resolve()
     if not input_resolved.is_file():
         raise FileNotFoundError(f"Nie znaleziono lokalnego pliku wideo: {input_resolved}")
 
-    cfg.vehicle_model.validate_local()
+    cfg.validate_local(stage_override=stage)
     gvadetect = build_gvadetect_element(cfg)
 
-    core = (
-        f'filesrc location="{input_resolved}" ! '
-        f"decodebin3 ! "
-        f"videoconvert ! video/x-raw,format=BGRx ! "
-        f"queue ! "
-        f"{gvadetect} ! "
-        f"queue ! "
-        f"gvawatermark ! "
-        f"gvafpscounter"
-    )
+    if stage == "a":
+        core = (
+            f'filesrc location="{input_resolved}" ! '
+            f"decodebin3 ! "
+            f"videoconvert ! video/x-raw,format=BGRx ! "
+            f"queue ! "
+            f"{gvadetect} ! "
+            f"queue ! "
+            f"gvawatermark ! "
+            f"gvafpscounter"
+        )
+    elif stage in ("classify", "strobe"):
+        gvatrack = build_gvatrack_element(cfg)
+        use_classifier = bool(cfg.classifier.enabled)
+        gvaclassify_segment = f"queue ! {build_gvaclassify_element(cfg)} ! " if use_classifier else ""
+        strobe_node = build_strobe_gvapython_element(
+            config_path=config_path,
+            json_out=json_out,
+            strict_spec=cfg.strobe.strict_spec,
+            show_passive=cfg.strobe.show_passive,
+            classifier_enabled=use_classifier,
+            classifier_threshold=cfg.classifier.threshold,
+            classifier_ema_alpha=cfg.classifier.track_ema_alpha,
+            classifier_positive_label=cfg.classifier.positive_label,
+            classify_only=(stage == "classify"),
+        )
+        core = (
+            f'filesrc location="{input_resolved}" ! '
+            f"decodebin3 ! "
+            f"videoconvert ! video/x-raw,format=BGRx ! "
+            f"queue ! "
+            f"{gvadetect} ! "
+            f"queue ! "
+            f"{gvatrack} ! "
+            f"{gvaclassify_segment}"
+            f"queue ! "
+            f"{strobe_node} ! "
+            f"gvafpscounter"
+        )
+    else:
+        raise ValueError(f"Nieobsługiwany stage: {stage}")
 
     if benchmark or (output_mp4 is None and not display):
         return f"{core} ! fakesink sync=false"
@@ -130,3 +223,23 @@ def build_stage_a_pipeline(
         )
 
     return f"{core} ! {file_branch}"
+
+
+def build_stage_a_pipeline(
+    cfg: StageAConfig,
+    input_mp4: Path,
+    output_mp4: Path | None = None,
+    display: bool = False,
+    benchmark: bool = False,
+    encoder_override: tuple[str, str] | None = None,
+) -> str:
+    """Wrapper wstecznej kompatybilności dla Etapu A."""
+    return build_pipeline(
+        cfg=cfg,
+        input_mp4=input_mp4,
+        output_mp4=output_mp4,
+        display=display,
+        benchmark=benchmark,
+        stage_override="a",
+        encoder_override=encoder_override,
+    )
