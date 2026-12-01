@@ -210,16 +210,25 @@ def download_emergency_vehicles_idk():
     )
 
 
+def download_detection_cars():
+    version = "detection-cars/ambulance-police-firetruck/4"
+    install_dataset(
+        "detection_cars", f"{version}/yolov8", fetch_roboflow, version,
+        {"train": 1377, "valid": 387, "test": 184},
+    )
+
+
 def main():
-    print("Select datasets to download:\n\n[1] EVdet (main dataset)\n[2] All datasets\n[0] Exit")
+    print("Select datasets to download:\n\n[1] EVdet (main dataset)\n[2] Roboflow datasets only\n[0] Exit")
     while (choice := input("> ").strip()) not in {"0", "1", "2"}:
         print("Enter 1, 2, or 0.")
     if choice == "0":
         return 0
 
-    downloads = [download_evdet]
-    if choice == "2":
-        downloads.extend([download_shikha, download_emergency_vehicles_idk])
+    downloads = (
+        [download_evdet] if choice == "1"
+        else [download_shikha, download_emergency_vehicles_idk, download_detection_cars]
+    )
 
     status = 0
     for download in downloads:
