@@ -153,7 +153,8 @@ class StreamSession:
                 run.metrics.add_dropped(frame.dropped_before)
                 result = decider.process(frame)
                 fps = run.metrics.fps()
-                jpeg = annotate_jpeg(frame.image, result, fps, self._settings.jpeg_quality)
+                raw = frame.regions if self._settings.show_raw_detections else None
+                jpeg = annotate_jpeg(frame.image, result, fps, self._settings.jpeg_quality, raw)
                 self._post(run, loop, _OutFrame(frame_id, frame.pts_ms, frame.width, frame.height, fps, result, jpeg))
                 frame_id += 1
             if frame_id == 0 and not run.stop_event.is_set():

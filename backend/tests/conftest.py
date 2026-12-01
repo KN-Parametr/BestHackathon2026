@@ -1,10 +1,17 @@
+import sys
 import threading
 import time
+from pathlib import Path
 
 import numpy as np
 import pytest
 
 from app.pipeline.types import Frame, PipelineError, Region
+
+# Teammates' detector package (src/detection) is reused, not copied; make it importable like PYTHONPATH does in Docker.
+_SRC = str(Path(__file__).resolve().parents[2] / "src")
+if _SRC not in sys.path:
+    sys.path.insert(0, _SRC)
 
 
 def make_frame(width=64, height=48, regions=None, pts_ms=0.0, dropped_before=0):

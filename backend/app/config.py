@@ -1,5 +1,7 @@
 """Backend settings, read from environment variables (see compose.yaml)."""
 
+from typing import Literal, Optional
+
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -17,3 +19,14 @@ class Settings(BaseSettings):
     jpeg_quality: int = Field(80, ge=1, le=100)
     queue_size: int = Field(3, ge=1)
     fps_window_seconds: float = Field(1.0, gt=0)
+
+    # Frame source: "opencv" (decode only, no detector) or "dlstreamer" (DL Streamer + YOLO, needs the Intel container).
+    pipeline: Literal["opencv", "dlstreamer"] = "opencv"
+
+    # Teammates' detector YAML (read via src/detection) and optional overrides of its device / threshold.
+    detector_config: str = "/app/configs/stage_a_trained.yaml"
+    device: Optional[str] = None  # CPU | GPU | NPU | AUTO
+    detect_threshold: Optional[float] = Field(None, gt=0, le=1)
+
+    # Debug overlay: also draw every YOLO detection (JSON still lists only confirmed vehicles).
+    show_raw_detections: bool = False

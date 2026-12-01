@@ -25,3 +25,25 @@ services:
     tty: true
     command: ["bash"]
 
+  backend:
+    build:
+      context: ./backend
+      # args:
+      #   DLSTREAMER_TAG: latest   # pin a concrete intel/dlstreamer tag after the first successful run
+    ports:
+      - "8000:8000"
+    environment:
+      - PYTHONPATH=/backend:/app:/opt/intel/dlstreamer/gstreamer/lib/python3/dist-packages:/opt/intel/dlstreamer/python
+      - PIPELINE=dlstreamer
+      - DETECTOR_CONFIG=/app/configs/stage_a_trained.yaml
+      # - DEVICE=CPU                  # override the config's device: CPU | GPU | NPU | AUTO
+      # - DETECT_THRESHOLD=0.35
+      # - SHOW_RAW_DETECTIONS=true    # debug overlay with every YOLO detection
+    volumes:
+      - ./src:/app:ro
+      # Videos must be visible at the same path the client sends in the WebSocket "start" message.
+      - ${VIDEO_DIR:?set VIDEO_DIR to the folder with the MP4 files}:${VIDEO_DIR}:ro
+    # Na platformie Intela odkomentowac sekcję dla iGPU / NPU:
+    # devices:
+    #   - /dev/dri:/dev/dri
+    #   - /dev/accel:/dev/accel

@@ -26,5 +26,10 @@ def validate_video_path(path: str) -> Path:
 
 
 def create_pipeline(path: str, settings: Settings) -> FramePipeline:
-    """Default pipeline factory: validates the path, then returns a plain OpenCV decoder (no detector yet)."""
-    return OpenCvPipeline(str(validate_video_path(path)))
+    """Default pipeline factory: validates the path, then picks the frame source by settings.pipeline."""
+    video = str(validate_video_path(path))
+    if settings.pipeline == "dlstreamer":
+        from app.pipeline.gst_pipeline import GstPipeline  # lazy: keeps GStreamer optional
+
+        return GstPipeline(video, settings)
+    return OpenCvPipeline(video)
