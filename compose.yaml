@@ -4,3 +4,21 @@ services:
       context: ./src
     volumes:
       - ./src:/app
+
+  dlstreamer:
+    image: intel/dlstreamer:latest
+    working_dir: /app
+    environment:
+      - PYTHONPATH=/app:/opt/intel/dlstreamer/gstreamer/lib/python3/dist-packages:/opt/intel/dlstreamer/python
+      - MODELS_PATH=/app/models/ov
+    volumes:
+      - ./src:/app
+      - ./data:/data
+      - ./outputs:/outputs
+    # Na platformie Intela od organizatorów odkomentuj poniższą sekcję dla iGPU / NPU:
+    # devices:
+    #   - /dev/dri:/dev/dri
+    #   - /dev/accel:/dev/accel
+    stdin_open: true
+    tty: true
+    command: ["bash"]

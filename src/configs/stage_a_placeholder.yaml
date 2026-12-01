@@ -1,0 +1,11 @@
+# Konfiguracja Etapu A (na teraz — bez czekania na modele kolegi)
+# Korzysta z lokalnie pobranego, bazowego modelu OpenVINO IR yolo11s (COCO).
+
+vehicle_model:
+  xml: "/app/models/ov/public/yolo11s/FP16/yolo11s.xml"
+  labels: null                 # null = użyj etykiet wbudowanych w XML (rt_info)
+  device: "CPU"                # CPU | GPU | NPU | AUTO
+  threshold: 0.35
+  nireq: 4
+  inference_interval: 1
+  pre_process_backend: null    # na Intel iGPU można ustawić: "va-surface-sharing"
