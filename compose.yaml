@@ -12,7 +12,7 @@ services:
     working_dir: /app
     environment:
       - PYTHONPATH=/app:/opt/intel/dlstreamer/gstreamer/lib/python3/dist-packages:/opt/intel/dlstreamer/python
-      - MODELS_PATH=/app/models/ov
+      - MODELS_PATH=/app/models/openvino
     volumes:
       - ./src:/app
       - ./data:/data
