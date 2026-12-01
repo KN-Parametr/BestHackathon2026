@@ -6,6 +6,7 @@
 out/
 cmake-build-*/
 .idea_modules/
+.claude/
 
 # --- VS Code ---
 .vscode/*
@@ -44,6 +45,7 @@ logs/
 node_modules/
 dist/
 build/
+!frontend/build/
 target/
 .gradle/
 __pycache__/
