@@ -1,5 +1,5 @@
-# Konfiguracja produkcyjna na platformę Intela (Intel Heterogeneous Compute: iGPU + NPU + CPU)
-# 100% lokalna inferencja OpenVINO IR: YOLO11s na iGPU + ResNet-18 FP16 na NPU + StrobeDetector na CPU.
+# Konfiguracja produkcyjna na platformę Intela (Intel iGPU + CPU, bez ResNet-18)
+# 100% lokalna inferencja OpenVINO IR: YOLO11s na iGPU + Roof-Only StrobeDetector Δ-Power na CPU.
 
 stage: "strobe"
 
@@ -7,7 +7,7 @@ vehicle_model:
   xml: "/app/models/openvino/yolo11s-binary-best/FP16/yolo11s-binary-best.xml"
   labels: "/app/models/openvino/yolo11s-binary-best/FP16/labels.txt"
   device: "GPU"                # Intel iGPU (lub AUTO)
-  threshold: 0.30
+  threshold: 0.35
   nireq: 4
   inference_interval: 1
   pre_process_backend: null    # automatycznie: va-surface-sharing dla GPU
@@ -16,19 +16,21 @@ tracker:
   tracking_type: "zero-term-imageless"
 
 classifier:
-  enabled: true
+  enabled: false               # wyłączony domyślnie (opcjonalnie --classifier resnet18 --classifier-device NPU)
   xml: "/app/models/openvino/resnet18-verifier/FP16/model.xml"
   model_proc: "/app/models/openvino/resnet18-verifier/FP16/model-proc.json"
-  device: "NPU"                # Intel NPU (jeśli brak NPU, zmień na "GPU" lub "CPU")
+  device: "NPU"
   object_class: "emergency_vehicle"
   nireq: 4
   reclassify_interval: 3
   threshold: 0.50
   positive_label: "emergency"
   track_ema_alpha: 0.45
-  pre_process_backend: null    # automatycznie: va dla NPU, va-surface-sharing dla GPU
+  pre_process_backend: null
 
 strobe:
+  mode: "delta"
+  enable_white_flash: false
   analyze_classes: ["emergency_vehicle"]
   emergency_classes: ["emergency_vehicle"]
   min_box_px: 18

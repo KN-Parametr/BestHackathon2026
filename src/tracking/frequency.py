@@ -40,6 +40,13 @@ class FrequencyMetrics:
     blue_transitions: int
     red_transitions: int
     rb_alternation: float
+    white_peak_to_peak: float = 0.0
+    full_white_p2p: float = 0.0
+    white_transitions: int = 0
+    white_band_rms: float = 0.0
+    white_band_ratio: float = 0.0
+    white_dominant_hz: float = 0.0
+    dominant_channel: str = "none"
 
 
 def _count_transitions(series: np.ndarray, min_amp: float = 0.10) -> int:
@@ -256,12 +263,15 @@ def analyze_spatial_temporal(
     red_stack: np.ndarray,
     fps: float,
     cfg: FrequencyConfig = FrequencyConfig(),
+    white_stack: np.ndarray | None = None,
+    white_min_hz: float = 2.5,
 ) -> tuple[FrequencyMetrics, np.ndarray]:
     """Spójna przestrzenno-czasowo analiza migania w stałym punkcie pojazdu [T, H, W].
 
     W przeciwieństwie do globalnej sumy po całym boxie:
     - nie znosi naprzemiennych lewych/prawych lamp wozów strażackich i karetek,
     - odrzuca mijane w tle szyldy / inne auta, bo w stałym pikselu (y, x) przechodzą tylko raz,
+    - obsługuje osobno kanał niebieski (szybszy), czerwony oraz czysto biały błysk (bez aureoli),
     - zwraca jednocześnie 2D mapę widmowej aktywności stroboskopu do precyzyjnego lightbar_box_2d.
     """
     t_len, h, w = blue_stack.shape
@@ -273,11 +283,16 @@ def analyze_spatial_temporal(
     red_pulse = red_stack.max(axis=0) - red_stack.min(axis=0)
     pulse_any = np.maximum(blue_pulse, red_pulse)
 
+    blue_min_hz = min(2.0, cfg.min_strobe_hz)
+    w_min_hz = max(white_min_hz, cfg.min_strobe_hz)
+
     if t_len >= cfg.min_samples_fft:
-        blue_rms_map = _fft_band_rms_map_2d(blue_stack, fps, cfg.min_strobe_hz, cfg.max_strobe_hz)
+        blue_rms_map = _fft_band_rms_map_2d(blue_stack, fps, blue_min_hz, cfg.max_strobe_hz)
         red_rms_map = _fft_band_rms_map_2d(red_stack, fps, cfg.min_strobe_hz, cfg.max_strobe_hz)
-        strobe_map = np.where(pulse_any >= 0.16, np.maximum(blue_rms_map, red_rms_map), 0.0).astype(np.float32)
-        blue_score_map = np.where(blue_pulse >= 0.16, blue_rms_map, 0.0).astype(np.float32)
+        strobe_map = np.where(pulse_any >= 0.14, np.maximum(blue_rms_map, red_rms_map), 0.0).astype(
+            np.float32
+        )
+        blue_score_map = np.where(blue_pulse >= 0.14, blue_rms_map, 0.0).astype(np.float32)
         red_score_map = np.where(red_pulse >= 0.16, red_rms_map, 0.0).astype(np.float32)
         min_peak_score = 0.03
     else:
@@ -286,7 +301,7 @@ def analyze_spatial_temporal(
         red_score_map = red_pulse.astype(np.float32)
         min_peak_score = 0.14
 
-    # Kandydaci: top-3 z niebieskiego, top-3 z czerwonego (deduplikowane)
+    # 1. Kandydaci kolorowi: top-3 z niebieskiego, top-3 z czerwonego (deduplikowane)
     candidates: list[tuple[int, int]] = []
     for py, px in _pick_top_hotspots(blue_score_map, max_peaks=3, nms_radius=2, min_score=min_peak_score):
         candidates.append((py, px))
@@ -294,13 +309,7 @@ def analyze_spatial_temporal(
         if (py, px) not in candidates:
             candidates.append((py, px))
 
-    if not candidates:
-        return (
-            FrequencyMetrics(t_len, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0.0),
-            strobe_map,
-        )
-
-    best_metrics: FrequencyMetrics | None = None
+    best_metrics = FrequencyMetrics(t_len, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0.0)
     best_rank = -1.0
     best_blue_series: np.ndarray | None = None
     best_blue_tr = 0
@@ -333,38 +342,97 @@ def analyze_spatial_temporal(
             best_red_p2p = m.red_peak_to_peak
             best_red_series = r_s
 
-    assert best_metrics is not None
-
-    # Obsługa dzielonych belek świetlnych (np. lewa połowa niebieska <-> prawa połowa czerwona):
-    # obliczamy antyfazę między najlepszym lokalnym punktem Blue i najlepszym lokalnym punktem Red,
-    # WYŁĄCZNIE jeśli oba punkty indywidualnie mrugnęły (>= 2 przejścia), co eliminuje mijanki aut!
+    # 2. Dzielone belki Red<->Blue (lewa niebieska <-> prawa czerwona)
+    split_rb = best_metrics.rb_alternation
     if (
         best_blue_series is not None
         and best_red_series is not None
         and best_blue_tr >= 2
         and best_red_tr >= 2
     ):
-        split_rb = _compute_rb_alternation(best_blue_series, best_red_series)
-        if split_rb > best_metrics.rb_alternation:
-            best_metrics = FrequencyMetrics(
-                num_samples=best_metrics.num_samples,
-                dominant_hz=best_metrics.dominant_hz,
-                band_rms=best_metrics.band_rms,
-                band_ratio=best_metrics.band_ratio,
-                peak_to_peak=max(best_metrics.peak_to_peak, best_blue_p2p, best_red_p2p),
-                blue_peak_to_peak=max(best_metrics.blue_peak_to_peak, best_blue_p2p),
-                red_peak_to_peak=max(best_metrics.red_peak_to_peak, best_red_p2p),
-                full_blue_p2p=max(
-                    best_metrics.full_blue_p2p, float(best_blue_series.max() - best_blue_series.min())
-                ),
-                full_red_p2p=max(
-                    best_metrics.full_red_p2p, float(best_red_series.max() - best_red_series.min())
-                ),
-                max_energy=best_metrics.max_energy,
-                transitions=max(best_metrics.transitions, best_blue_tr, best_red_tr),
-                blue_transitions=max(best_metrics.blue_transitions, best_blue_tr),
-                red_transitions=max(best_metrics.red_transitions, best_red_tr),
-                rb_alternation=split_rb,
-            )
+        split_rb = max(split_rb, _compute_rb_alternation(best_blue_series, best_red_series))
 
-    return best_metrics, strobe_map
+    # 3. Opcjonalny kanał czysto białych błysków (bez aureoli, wyłącznie ścisłe 2D rFFT >= w_min_hz)
+    w_p2p = 0.0
+    w_full_p2p = 0.0
+    w_tr = 0
+    w_rms = 0.0
+    w_ratio = 0.0
+    w_hz = 0.0
+    white_score_map = empty_map
+
+    if white_stack is not None and t_len >= cfg.min_samples_fft:
+        white_pulse = white_stack.max(axis=0) - white_stack.min(axis=0)
+        white_rms_map = _fft_band_rms_map_2d(white_stack, fps, w_min_hz, cfg.max_strobe_hz)
+        white_score_map = np.where(white_pulse >= 0.25, white_rms_map, 0.0).astype(np.float32)
+        white_peaks = _pick_top_hotspots(white_score_map, max_peaks=2, nms_radius=2, min_score=0.06)
+        fast_n = max(cfg.min_samples_fast, int(round(cfg.fast_window_seconds * fps)))
+        best_w_score = -1.0
+        for py, px in white_peaks:
+            w_s = white_stack[:, py, px]
+            c_hz, c_rms, c_ratio = _fft_band_metrics(w_s, fps, w_min_hz, cfg.max_strobe_hz)
+            c_tr = _count_transitions(w_s, min_amp=0.18)
+            c_full = float(w_s.max() - w_s.min())
+            c_fast = float(w_s[-fast_n:].max() - w_s[-fast_n:].min())
+            score = c_rms * c_ratio * (1.0 if c_tr >= 3 else 0.1)
+            if score > best_w_score:
+                best_w_score = score
+                w_p2p = c_fast
+                w_full_p2p = c_full
+                w_tr = c_tr
+                w_rms = c_rms
+                w_ratio = c_ratio
+                w_hz = c_hz
+
+        # Jeśli brak silnego piku kolorowego, do lokalizacji lightbar_box_2d dopuszczamy biały stroboskop
+        if float(strobe_map.max()) < 0.08 and float(white_score_map.max()) >= 0.10:
+            strobe_map = np.maximum(strobe_map, white_score_map)
+
+    # Ustalenie kanału dominującego (do diagnostyki i asymetrycznych progów)
+    full_b = max(
+        best_metrics.full_blue_p2p,
+        float(best_blue_series.max() - best_blue_series.min()) if best_blue_series is not None else 0.0,
+    )
+    full_r = max(
+        best_metrics.full_red_p2p,
+        float(best_red_series.max() - best_red_series.min()) if best_red_series is not None else 0.0,
+    )
+    b_tr = max(best_metrics.blue_transitions, best_blue_tr)
+    r_tr = max(best_metrics.red_transitions, best_red_tr)
+
+    if split_rb >= 0.45 and min(b_tr, r_tr) >= 2 and min(full_b, full_r) >= 0.18:
+        dom_ch = "rb_alt"
+    elif full_b >= full_r and b_tr >= 2 and full_b >= 0.16:
+        dom_ch = "blue"
+    elif r_tr >= 2 and full_r >= 0.18:
+        dom_ch = "red"
+    elif w_tr >= 3 and w_rms >= 0.10:
+        dom_ch = "white"
+    else:
+        dom_ch = "none"
+
+    dom_hz = best_metrics.dominant_hz if best_metrics.dominant_hz > 0.0 else w_hz
+    merged = FrequencyMetrics(
+        num_samples=t_len,
+        dominant_hz=dom_hz,
+        band_rms=best_metrics.band_rms,
+        band_ratio=best_metrics.band_ratio,
+        peak_to_peak=max(best_metrics.peak_to_peak, best_blue_p2p, best_red_p2p),
+        blue_peak_to_peak=max(best_metrics.blue_peak_to_peak, best_blue_p2p),
+        red_peak_to_peak=max(best_metrics.red_peak_to_peak, best_red_p2p),
+        full_blue_p2p=full_b,
+        full_red_p2p=full_r,
+        max_energy=max(best_metrics.max_energy, w_full_p2p),
+        transitions=max(best_metrics.transitions, b_tr, r_tr),
+        blue_transitions=b_tr,
+        red_transitions=r_tr,
+        rb_alternation=split_rb,
+        white_peak_to_peak=w_p2p,
+        full_white_p2p=w_full_p2p,
+        white_transitions=w_tr,
+        white_band_rms=w_rms,
+        white_band_ratio=w_ratio,
+        white_dominant_hz=w_hz,
+        dominant_channel=dom_ch,
+    )
+    return merged, strobe_map

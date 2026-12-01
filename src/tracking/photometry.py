@@ -14,84 +14,73 @@ import numpy as np
 
 @dataclass(frozen=True)
 class PhotometryConfig:
-    """Parametry progów HSV dla aktywnych emiterów LED, aureoli i filtracji lakieru."""
+    """Parametry progów fotometrii wyłącznie dla górnej strefy (dachu) pojazdu."""
 
     roi_width: int = 128
-    roi_height: int = 96
+    roi_height: int = 48
     pad_top_ratio: float = 0.08
+    # Analizujemy wyłącznie górną część pojazdu (dach + górna linia szyby):
+    # ignoruje całkowicie środek (grill, drzwi, naklejki) i dół (lampy tylne, stop, koła, odbicia).
+    roof_height_ratio: float = 0.42
 
     # OpenCV HSV: H in [0, 179], S in [0, 255], V in [0, 255]
-    # Wysokie progi V i S odróżniają aktywną diodę LED od lakieru, naklejek i odbić nieba na szybach
     blue_h_min: int = 98
     blue_h_max: int = 135
     blue_s_min: int = 135
     blue_v_min: int = 232
 
-    # Czerwony (H<=5 lub H>=166) wyklucza pomarańczowo-żółte kierunkowskazy i pomarańczowe pasy/szyldy
+    # Czerwony (H<=5 lub H>=166) wyklucza pomarańczowo-żółte kierunkowskazy
     red_h_low_max: int = 5
     red_h_high_min: int = 166
     red_s_min: int = 160
     red_v_min: int = 230
 
-    # Prześwietlone białe jądro silnej diody LED w dzień: musi być KOMPAKTOWE (odrzuca białą karoserię!)
-    # i przylegać bezpośrednio do kolorowej aureoli (V >= halo_v_min)
+    # Prześwietlone białe jądro silnej diody LED w trybie classic
     white_v_min: int = 248
     white_s_max: int = 42
     halo_v_min: int = 220
     halo_kernel_size: int = 5
     compact_white_kernel: int = 11
 
-    # Anti-paint: jeśli maska koloru pokrywa > max_paint_fraction ROI (np. niebieski/czerwony samochód),
-    # zostawiamy wyłącznie ekstremalnie jasne punkty emisyjne (V >= emitter_v_override)
-    max_paint_fraction: float = 0.10
+    # Anti-paint: jeśli maska koloru pokrywa > max_paint_fraction paska dachu (np. niebieski/czerwony lakier),
+    # zostawiamy wyłącznie ekstremalnie jasne punkty emisyjne
+    max_paint_fraction: float = 0.14
     emitter_v_override: int = 245
 
-    # Liczba najsilniejszych pikseli uśrednianych w siatce 128x96 (tłumi pojedyncze odblaski/szum)
+    # Liczba najsilniejszych pikseli uśrednianych w trybie classic
     top_k_pixels: int = 16
 
 
 @dataclass(frozen=True)
 class PhotometrySample:
-    """Wynik analizy fotometrycznej pojedynczego wycinka pojazdu w jednej klatce."""
+    """Wynik analizy fotometrycznej górnego paska (dachu) pojazdu w jednej klatce."""
 
     blue_energy: float
     red_energy: float
     total_energy: float
-    # 4 strefy: (Global, Dach-Lewy, Dach-Prawy, Grill-Środek) -> (blue, red, total)
+    # 3 strefy dachu: (Dach-Cały, Dach-Lewy, Dach-Prawy) -> (blue, red, total)
     zone_energies: tuple[tuple[float, float, float], ...]
-    combined_map_small: np.ndarray  # float32 [24, 32] do szybkiej lokalizacji lightbar_box_2d
+    combined_map_small: np.ndarray  # float32 [16, 32] do lokalizacji lightbar_box_2d na dachu
     blue_pixel_count: int
     red_pixel_count: int
 
 
-_WEIGHT_CACHE: dict[tuple[int, int], tuple[np.ndarray, np.ndarray]] = {}
+_ROOF_WEIGHT_CACHE: dict[tuple[int, int], np.ndarray] = {}
 
 
-def _get_channel_weights(height: int, width: int) -> tuple[np.ndarray, np.ndarray]:
-    """Wagi przestrzenne (blue_w, red_w): dach 1.25x, koła 0.15x, brzegi 0.50x + tłumienie narożnych tylnych lamp dla Red."""
+def _get_roof_weights(height: int, width: int) -> np.ndarray:
+    """Proste wagi dla paska dachu: 1.0 w środku, 0.50 na skrajnych 6% brzegach (ochrona przed tłem)."""
     key = (height, width)
-    cached = _WEIGHT_CACHE.get(key)
+    cached = _ROOF_WEIGHT_CACHE.get(key)
     if cached is not None:
         return cached
 
-    blue_w = np.ones((height, width), dtype=np.float32)
-    roof_end = int(round(height * 0.42))
-    lower_start = int(round(height * 0.76))
+    w_map = np.ones((height, width), dtype=np.float32)
     side_margin = max(1, int(round(width * 0.06)))
-    blue_w[:roof_end, :] = 1.25
-    blue_w[lower_start:, :] = 0.15
-    blue_w[:, :side_margin] *= 0.50
-    blue_w[:, width - side_margin :] *= 0.50
-
-    # Dla kanału czerwonego dodatkowo tłumimy dolno-boczne narożniki (typowe tylne światła aut cywilnych z boku),
-    # zachowując 100% wagi na dachu (belka) i centralnym grillu (wozy strażackie / radiowozy).
-    red_w = blue_w.copy()
-    tl_x = max(1, int(round(width * 0.18)))
-    red_w[roof_end:, :tl_x] *= 0.35
-    red_w[roof_end:, width - tl_x :] *= 0.35
-
-    _WEIGHT_CACHE[key] = (blue_w, red_w)
-    return blue_w, red_w
+    w_map[:, :side_margin] = 0.50
+    w_map[:, width - side_margin :] = 0.50
+    _ROOF_WEIGHT_CACHE[key] = w_map
+    return w_map
 
 
 def padded_roi_bounds(
@@ -99,16 +88,18 @@ def padded_roi_bounds(
     frame_width: int,
     frame_height: int,
     pad_top_ratio: float = 0.08,
+    roof_height_ratio: float = 0.42,
 ) -> tuple[int, int, int, int]:
-    """Rozszerza box pojazdu lekko w górę (na kogut dachowy) i przycina do granic klatki."""
+    """Wycina wyłącznie górny pasek pojazdu (dach: od -pad_top_ratio do +roof_height_ratio wysokości boxa)."""
     x1, y1, x2, y2 = box
     box_h = max(1, y2 - y1)
     pad_top = int(round(box_h * pad_top_ratio))
+    roof_h = max(2, int(round(box_h * roof_height_ratio)))
 
     px1 = max(0, min(frame_width - 1, int(x1)))
     py1 = max(0, min(frame_height - 1, int(y1 - pad_top)))
     px2 = max(px1 + 1, min(frame_width, int(x2)))
-    py2 = max(py1 + 1, min(frame_height, int(y2)))
+    py2 = max(py1 + 1, min(frame_height, int(y1 + roof_h)))
     return px1, py1, px2, py2
 
 
@@ -117,9 +108,11 @@ def extract_canonical_roi(
     box: tuple[int, int, int, int],
     cfg: PhotometryConfig = PhotometryConfig(),
 ) -> tuple[np.ndarray, tuple[int, int, int, int]]:
-    """Wycina pojazd (z marginesem górnym) i skaluje do kanonicznej siatki (roi_width x roi_height)."""
+    """Wycina wyłącznie górną strefę (dach) pojazdu i skaluje do kanonicznej siatki (roi_width x roi_height)."""
     frame_h, frame_w = frame_bgr.shape[:2]
-    px1, py1, px2, py2 = padded_roi_bounds(box, frame_w, frame_h, cfg.pad_top_ratio)
+    px1, py1, px2, py2 = padded_roi_bounds(
+        box, frame_w, frame_h, cfg.pad_top_ratio, cfg.roof_height_ratio
+    )
     crop = frame_bgr[py1:py2, px1:px2]
     if crop.ndim == 3 and crop.shape[2] == 4:
         crop = crop[:, :, :3]
@@ -198,49 +191,39 @@ def analyze_roi_photometry(
     blue_white = compact_white & blue_halo
     red_white = compact_white & red_halo
 
-    # 3. Ciągłe mapy siły świecenia ważone jasnością (V^2 * sqrt(S)) oraz strefą pojazdu
+    # 3. Ciągłe mapy siły świecenia ważone jasnością (V^2 * sqrt(S)) wyłącznie na pasku dachu
     sat_f = sat.astype(np.float32) / 255.0
     val_f = val.astype(np.float32) / 255.0
     emitter_strength = (val_f * val_f) * np.sqrt(sat_f)
-    blue_w, red_w = _get_channel_weights(h, w)
+    roof_w = _get_roof_weights(h, w)
 
     blue_map = np.where(blue_mask, emitter_strength, 0.0).astype(np.float32)
     blue_map = np.maximum(blue_map, np.where(blue_white, val_f * 0.82, 0.0).astype(np.float32))
-    blue_map *= blue_w
+    blue_map *= roof_w
 
     red_map = np.where(red_mask, emitter_strength, 0.0).astype(np.float32)
     red_map = np.maximum(red_map, np.where(red_white, val_f * 0.82, 0.0).astype(np.float32))
-    red_map *= red_w
+    red_map *= roof_w
 
     combined_map = np.maximum(blue_map, red_map)
 
-    # 4 strefy: Global, Dach-Lewy, Dach-Prawy, Grill-Środek (zapobiegają znoszeniu lewo<->prawo
-    # naprzemiennych lamp wozu strażackiego i zachowują ciągłość przy zakręcie pojazdu o 90°)
-    y_roof = int(round(h * 0.48))
+    # 3 proste strefy dachu: Dach-Cały, Dach-Lewy, Dach-Prawy (bez środka i dołu pojazdu!)
     x_l = int(round(w * 0.53))
     x_r = int(round(w * 0.47))
-    y_g1, y_g2 = int(round(h * 0.25)), int(round(h * 0.75))
-    x_g1, x_g2 = int(round(w * 0.17)), int(round(w * 0.83))
 
     k_global = cfg.top_k_pixels
     k_zone = max(8, int(round(k_global * 0.75)))
     zone_slices = (
         (blue_map, red_map, combined_map, k_global),
-        (blue_map[:y_roof, :x_l], red_map[:y_roof, :x_l], combined_map[:y_roof, :x_l], k_zone),
-        (blue_map[:y_roof, x_r:], red_map[:y_roof, x_r:], combined_map[:y_roof, x_r:], k_zone),
-        (
-            blue_map[y_g1:y_g2, x_g1:x_g2],
-            red_map[y_g1:y_g2, x_g1:x_g2],
-            combined_map[y_g1:y_g2, x_g1:x_g2],
-            k_zone,
-        ),
+        (blue_map[:, :x_l], red_map[:, :x_l], combined_map[:, :x_l], k_zone),
+        (blue_map[:, x_r:], red_map[:, x_r:], combined_map[:, x_r:], k_zone),
     )
     zone_energies = tuple(
         (_top_k_mean(b, k), _top_k_mean(r, k), _top_k_mean(c, k)) for b, r, c, k in zone_slices
     )
 
-    # Lekka mapa 32x24 do szybkiej czasowej lokalizacji lightbar_box_2d
-    combined_small = cv2.resize(combined_map, (32, 24), interpolation=cv2.INTER_AREA)
+    # Lekka mapa 32x16 do szybkiej czasowej lokalizacji lightbar_box_2d na dachu
+    combined_small = cv2.resize(combined_map, (32, 16), interpolation=cv2.INTER_AREA)
 
     return PhotometrySample(
         blue_energy=zone_energies[0][0],
@@ -250,4 +233,76 @@ def analyze_roi_photometry(
         combined_map_small=combined_small,
         blue_pixel_count=int(blue_mask.sum()),
         red_pixel_count=int(red_mask.sum()),
+    )
+
+
+@dataclass(frozen=True)
+class DeltaPowerSample:
+    """3 ciągłe mapy mocy dachu [16, 32] dla uproszczonego detektora Δ-power (bez środka/dołu i bez aureoli)."""
+
+    blue_map_small: np.ndarray   # float32 [16, 32] — nadwyżka niebieskiego * V^1.35
+    red_map_small: np.ndarray    # float32 [16, 32] — czysta czerwień (bez pomarańczu) * V^1.5
+    white_map_small: np.ndarray  # float32 [16, 32] — jasność V na dachu (białe stroboskopy)
+
+
+def extract_delta_power_maps(
+    roi_bgr: np.ndarray,
+    cfg: PhotometryConfig = PhotometryConfig(),
+) -> DeltaPowerSample:
+    """Liczy 3 ciągłe mapy mocy (Blue, Red, White) [16, 32] wyłącznie dla górnego paska (dachu) pojazdu."""
+    if roi_bgr.ndim == 3 and roi_bgr.shape[2] == 4:
+        roi_bgr = roi_bgr[:, :, :3]
+
+    work = cv2.resize(roi_bgr, (64, 32), interpolation=cv2.INTER_LINEAR)
+    h, w = work.shape[:2]
+
+    b = work[:, :, 0].astype(np.float32)
+    g = work[:, :, 1].astype(np.float32)
+    r = work[:, :, 2].astype(np.float32)
+    v = np.maximum(np.maximum(b, g), r) / 255.0
+
+    hsv = cv2.cvtColor(work, cv2.COLOR_BGR2HSV)
+    hue = hsv[:, :, 0]
+    sat = hsv[:, :, 1]
+
+    roof_w = _get_roof_weights(h, w)
+
+    # 1. Ciągła moc niebieskiego na dachu (od V>=175, bez aureoli)
+    blue_excess = np.clip((b - (0.65 * g + 0.35 * r)) / 105.0, 0.0, 1.0)
+    blue_valid = (b > (r + 25.0)) & (b >= g) & (v >= (175.0 / 255.0)) & (sat >= 100)
+    blue_map = np.where(blue_valid, blue_excess * np.power(v, 1.35), 0.0).astype(np.float32)
+    if float((blue_map > 0.15).mean()) > 0.14:
+        blue_map = np.where(v >= 0.88, blue_map, 0.0).astype(np.float32)
+    blue_map *= roof_w
+
+    # 2. Ciągła moc czystej czerwieni na dachu (bez pomarańczu, V>=210)
+    red_excess = np.clip((r - np.maximum(g, b)) / 110.0, 0.0, 1.0)
+    red_valid = (
+        ((hue <= max(6, cfg.red_h_low_max + 1)) | (hue >= min(165, cfg.red_h_high_min - 1)))
+        & (r > (g + 30.0))
+        & (v >= (210.0 / 255.0))
+        & (sat >= 135)
+    )
+    red_map = np.where(red_valid, red_excess * np.power(v, 1.5), 0.0).astype(np.float32)
+    if float((red_map > 0.15).mean()) > 0.14:
+        red_map = np.where(v >= 0.90, red_map, 0.0).astype(np.float32)
+    red_map *= roof_w
+
+    # 3. Opcjonalna jasność dla czysto białych stroboskopów dachowych (bez skrajnych boków i pomarańczu)
+    not_amber = ~((hue >= 10) & (hue <= 38) & (sat >= 90))
+    white_raw = np.clip((v - 0.55) / 0.45, 0.0, 1.0)
+    margin_x = max(2, int(round(w * 0.08)))
+    white_map = np.where(not_amber, white_raw, 0.0).astype(np.float32)
+    white_map[:, :margin_x] = 0.0
+    white_map[:, w - margin_x :] = 0.0
+
+    # Redukcja 64x32 -> 32x16 (2x mniej pikseli = 2x szybsze 2D rFFT!)
+    blue_small = blue_map.reshape(16, 2, 32, 2).max(axis=(1, 3)).astype(np.float32)
+    red_small = cv2.resize(red_map, (32, 16), interpolation=cv2.INTER_AREA).astype(np.float32)
+    white_small = cv2.resize(white_map, (32, 16), interpolation=cv2.INTER_AREA).astype(np.float32)
+
+    return DeltaPowerSample(
+        blue_map_small=blue_small,
+        red_map_small=red_small,
+        white_map_small=white_small,
     )

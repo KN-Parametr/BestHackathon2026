@@ -14,6 +14,7 @@ VALID_TRACKING_TYPES = {
     "deep-sort",
 }
 VALID_STAGES = {"a", "classify", "strobe"}
+VALID_STROBE_MODES = {"classic", "delta"}
 
 
 def _parse_scalar(val_str: str) -> Any:
@@ -192,8 +193,10 @@ class ClassifierModelConfig:
 
 @dataclass
 class StrobeRuntimeConfig:
-    """Parametry uruchomieniowe detektora migających świateł (HSV + FFT) w gvapython."""
+    """Parametry uruchomieniowe detektora migających świateł (Δ-power / HSV + FFT) w gvapython."""
 
+    mode: str = "delta"
+    enable_white_flash: bool = False
     analyze_classes: list[str] = field(default_factory=lambda: ["emergency_vehicle"])
     emergency_classes: list[str] = field(default_factory=lambda: ["emergency_vehicle"])
     min_box_px: int = 18
@@ -206,6 +209,12 @@ class StrobeRuntimeConfig:
     fft_band_ratio_thresh: float = 0.50
     strict_spec: bool = False
     show_passive: bool = False
+
+    def validate(self) -> None:
+        if self.mode.lower() not in VALID_STROBE_MODES:
+            raise ValueError(
+                f"Nieznany strobe.mode: {self.mode}. Dozwolone: {sorted(VALID_STROBE_MODES)}"
+            )
 
 
 @dataclass
@@ -230,6 +239,8 @@ class PipelineConfig:
                     "Tryb stage='classify' wymaga włączonego klasyfikatora (classifier.enabled=true)."
                 )
             self.classifier.validate_local()
+            if stage == "strobe":
+                self.strobe.validate()
 
 
 # Alias wstecznej kompatybilności dla kodu i testów Etapu A
@@ -281,6 +292,8 @@ def load_config(config_path: Path) -> PipelineConfig:
 
     st_raw = raw.get("strobe") if isinstance(raw.get("strobe"), dict) else {}
     strobe_cfg = StrobeRuntimeConfig(
+        mode=str(st_raw.get("mode", "delta")).lower(),
+        enable_white_flash=bool(st_raw.get("enable_white_flash", False)),
         analyze_classes=list(st_raw.get("analyze_classes", ["emergency_vehicle"])),
         emergency_classes=list(st_raw.get("emergency_classes", ["emergency_vehicle"])),
         min_box_px=int(st_raw.get("min_box_px", 18)),

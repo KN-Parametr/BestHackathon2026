@@ -7,11 +7,17 @@ from dataclasses import dataclass, field
 import cv2
 import numpy as np
 
-from tracking.frequency import FrequencyConfig, FrequencyMetrics, analyze_signal
+from tracking.frequency import (
+    FrequencyConfig,
+    FrequencyMetrics,
+    analyze_signal,
+    analyze_spatial_temporal,
+)
 from tracking.photometry import (
     PhotometryConfig,
     analyze_roi_photometry,
     extract_canonical_roi,
+    extract_delta_power_maps,
     padded_roi_bounds,
 )
 
@@ -96,50 +102,76 @@ class StrobeConfig:
     stale_track_seconds: float = 2.0
     map_window_frames: int = 14
     lightbar_ema_alpha: float = 0.35
-    max_lightbar_area_ratio: float = 0.28
+    max_lightbar_area_ratio: float = 0.55
 
-    # Końcowa deduplikacja NMS aktywnych boxów (eliminuje 2-3 nakładające się ramki na tym samym pojeździe)
+    # Tryb analizy świateł: 'delta' (2D stały punkt Δ-power Blue/Red, bez aureoli) lub 'classic' (4 strefy HSV)
+    mode: str = "delta"
+    enable_white_flash: bool = False
+
+    # Asymetryczne progi trybu 'delta' (niebieski najszybszy, opcjonalny biały tylko przez ścisłe 2D FFT)
+    blue_fast_p2p_thresh: float = 0.28
+    blue_fft_band_rms_thresh: float = 0.09
+    blue_fft_band_ratio_thresh: float = 0.48
+    white_fft_band_rms_thresh: float = 0.14
+    white_fft_band_ratio_thresh: float = 0.62
+    white_min_p2p: float = 0.35
+    white_min_transitions: int = 4
+    white_min_hz: float = 2.5
+
+    # Końcowa deduplikacja NMS aktywnych boxów i wspólnych lightbar_box_2d
     nms_iou_thresh: float = 0.45
     nms_containment_thresh: float = 0.78
+    nms_lightbar_iou_thresh: float = 0.50
+    nms_lightbar_containment_thresh: float = 0.75
+
+    # Mostek ciągłości track_id przy krótkich (1–4 kl.) zanikach z zero-term-imageless
+    track_bridge_max_gap_frames: int = 4
+    track_bridge_iou_thresh: float = 0.45
 
     # Bramka opcjonalnego klasyfikatora ROI (gvaclassify: ResNet-18 / VehicleCNN)
     require_classifier: bool = False
     classifier_threshold: float = 0.50
     classifier_ema_alpha: float = 0.45
+    classifier_hold_min_score: float = 0.42
+    classifier_reclassify_interval: int = 3
     classify_only: bool = False
 
 
 @dataclass
 class _TrackState:
-    # 4 strefy (Global, Dach-Lewy, Dach-Prawy, Grill-Środek), każda z (blue, red, total)
+    # 4 strefy (tryb classic) + stosy 2D [24, 32] (tryb delta)
     zones: list[tuple[deque[float], deque[float], deque[float]]]
     maps: deque[np.ndarray]
+    blue_maps: deque[np.ndarray]
+    red_maps: deque[np.ndarray]
+    white_maps: deque[np.ndarray]
     hold_remaining: int = 0
     last_seen_frame: int = 0
     prev_box_w: int = 0
+    last_box: Box2D | None = None
+    last_label: str = ""
     last_rel_lightbar: tuple[float, float, float, float] | None = None
+    last_strobe_map: np.ndarray | None = None
     last_hz: float = 0.0
     last_metrics: FrequencyMetrics | None = None
     cls_ema: float | None = None
     cls_confirmed_frames: int = 0
+    last_raw_cls_score: float | None = None
+    frames_since_cls_update: int = 0
 
 
-def _localize_lightbar_relative(
-    maps: deque[np.ndarray],
+def _localize_lightbar_from_score_map(
+    score_map: np.ndarray,
     max_area_ratio: float = 0.28,
+    min_peak: float = 0.06,
 ) -> tuple[float, float, float, float] | None:
-    """Wyznacza zwarty względny prostokąt migającej belki (rx1, ry1, rx2, ry2) w [0, 1]^4."""
-    if len(maps) < 2:
+    """Wyznacza względny prostokąt migającej belki z 2D mapy pulsowania lub widmowej mapy 2D FFT."""
+    peak = float(score_map.max())
+    if peak < min_peak:
         return None
 
-    stack = np.stack(list(maps), axis=0)  # [T, 24, 32]
-    pulse_map = stack.max(axis=0) - stack.min(axis=0)
-    peak = float(pulse_map.max())
-    if peak < 0.12:
-        return None
-
-    thr = max(0.12, 0.50 * peak)
-    binary = (pulse_map >= thr).astype(np.uint8)
+    thr = max(min_peak, 0.50 * peak)
+    binary = (score_map >= thr).astype(np.uint8)
     kernel = np.ones((2, 3), dtype=np.uint8)
     binary = cv2.morphologyEx(binary, cv2.MORPH_CLOSE, kernel)
 
@@ -147,7 +179,7 @@ def _localize_lightbar_relative(
     if num_labels <= 1:
         return None
 
-    h, w = pulse_map.shape
+    h, w = score_map.shape
     max_box_area = max_area_ratio * (h * w)
     best_idx = -1
     best_energy = 0.0
@@ -157,13 +189,13 @@ def _localize_lightbar_relative(
         bh = int(stats[idx, cv2.CC_STAT_HEIGHT])
         if area < 1 or (bw * bh) > max_box_area:
             continue
-        energy = float(pulse_map[labels == idx].sum())
+        energy = float(score_map[labels == idx].sum())
         if energy > best_energy:
             best_energy = energy
             best_idx = idx
 
     if best_idx < 0:
-        py, px = np.unravel_index(int(np.argmax(pulse_map)), pulse_map.shape)
+        py, px = np.unravel_index(int(np.argmax(score_map)), score_map.shape)
         x1 = max(0, int(px) - 2)
         y1 = max(0, int(py) - 1)
         x2 = min(w, int(px) + 3)
@@ -180,6 +212,19 @@ def _localize_lightbar_relative(
     x2 = min(w, x + bw + 1)
     y2 = min(h, y + bh + 1)
     return (x1 / w, y1 / h, x2 / w, y2 / h)
+
+
+def _localize_lightbar_relative(
+    maps: deque[np.ndarray],
+    max_area_ratio: float = 0.28,
+) -> tuple[float, float, float, float] | None:
+    """Wyznacza zwarty względny prostokąt migającej belki (rx1, ry1, rx2, ry2) w [0, 1]^4."""
+    if len(maps) < 2:
+        return None
+
+    stack = np.stack(list(maps), axis=0)  # [T, 24, 32]
+    pulse_map = stack.max(axis=0) - stack.min(axis=0)
+    return _localize_lightbar_from_score_map(pulse_map, max_area_ratio=max_area_ratio, min_peak=0.12)
 
 
 def _project_relative_box(
@@ -222,14 +267,16 @@ def _deduplicate_active(
     active: list[ActiveVehicle],
     iou_thresh: float = 0.45,
     containment_thresh: float = 0.78,
+    lightbar_iou_thresh: float = 0.50,
+    lightbar_containment_thresh: float = 0.75,
 ) -> list[ActiveVehicle]:
-    """Usuwa nakładające się duplikaty na tym samym pojeździe, zachowując najbardziej pewny box."""
+    """Usuwa nakładające się duplikaty na tym samym pojeździe (po box_2d lub wspólnym lightbar_box_2d)."""
     if len(active) <= 1:
         return active
 
     ordered = sorted(
         active,
-        key=lambda v: (v.confidence, _box_area(v.box_2d)),
+        key=lambda v: (v.confidence, -_box_area(v.box_2d)),
         reverse=True,
     )
     kept: list[ActiveVehicle] = []
@@ -240,6 +287,11 @@ def _deduplicate_active(
             if iou >= iou_thresh or contain >= containment_thresh:
                 is_dup = True
                 break
+            if cand.lightbar_box_2d is not None and prev.lightbar_box_2d is not None:
+                lb_iou, lb_contain = _overlap_metrics(cand.lightbar_box_2d, prev.lightbar_box_2d)
+                if lb_iou >= lightbar_iou_thresh or lb_contain >= lightbar_containment_thresh:
+                    is_dup = True
+                    break
         if not is_dup:
             kept.append(cand)
     return kept
@@ -339,23 +391,130 @@ class StrobeDetector:
         )
         return fft_hit
 
+    def _evaluate_delta_trigger(self, label: str, metrics: FrequencyMetrics) -> bool:
+        """Asymetryczny wyzwalacz dla trybu 2D Δ-power (niebieski najszybszy, biały przez ścisłe 2D FFT)."""
+        c = self.cfg
+        is_known_emergency = label in c.emergency_classes
+        min_tr = c.fast_min_transitions if is_known_emergency else c.other_vehicle_min_transitions
+        blue_min_hz = min(2.0, c.frequency.min_strobe_hz)
+
+        # Ścieżka 1: Naprzemienność Red<->Blue w stałych punktach pojazdu
+        if (
+            metrics.rb_alternation >= c.rb_alt_thresh
+            and min(metrics.full_blue_p2p, metrics.full_red_p2p) >= 0.18
+            and min(metrics.blue_transitions, metrics.red_transitions) >= 2
+        ):
+            return True
+
+        # Ścieżka 2: Niebieskie światła (najszybsza ścieżka, brak wymogu aureoli / wysokiego V)
+        blue_fft_ok = (
+            metrics.num_samples >= c.frequency.min_samples_fft
+            and metrics.full_blue_p2p >= 0.20
+            and metrics.blue_transitions >= min_tr
+            and metrics.band_rms >= c.blue_fft_band_rms_thresh
+            and metrics.band_ratio >= c.blue_fft_band_ratio_thresh
+            and blue_min_hz <= metrics.dominant_hz <= c.frequency.max_strobe_hz
+        )
+        if blue_fft_ok:
+            return True
+
+        blue_fast_ok = (
+            metrics.num_samples >= c.frequency.min_samples_fast
+            and metrics.blue_peak_to_peak >= c.blue_fast_p2p_thresh
+            and metrics.blue_transitions >= min_tr
+            and (
+                metrics.num_samples < c.frequency.min_samples_fft
+                or (
+                    metrics.band_ratio >= 0.40
+                    and blue_min_hz <= metrics.dominant_hz <= c.frequency.max_strobe_hz
+                )
+            )
+        )
+        if blue_fast_ok:
+            return True
+
+        # Ścieżka 3: Czerwone światła (pomarańcz wykluczony; dla other_vehicle ostrzejsze FFT)
+        if not is_known_emergency:
+            red_other_ok = (
+                metrics.num_samples >= c.frequency.min_samples_fft
+                and metrics.band_rms >= c.other_vehicle_red_only_band_rms
+                and metrics.band_ratio >= c.other_vehicle_red_only_band_ratio
+                and metrics.red_transitions >= c.other_vehicle_red_only_transitions
+                and metrics.full_red_p2p >= c.other_vehicle_red_only_p2p
+                and c.frequency.min_strobe_hz <= metrics.dominant_hz <= c.frequency.max_strobe_hz
+            )
+            return red_other_ok
+
+        red_fft_ok = (
+            metrics.num_samples >= c.frequency.min_samples_fft
+            and metrics.full_red_p2p >= 0.24
+            and metrics.red_transitions >= min_tr
+            and metrics.band_rms >= c.fft_band_rms_thresh
+            and metrics.band_ratio >= c.fft_band_ratio_thresh
+            and c.frequency.min_strobe_hz <= metrics.dominant_hz <= c.frequency.max_strobe_hz
+        )
+        if red_fft_ok:
+            return True
+
+        red_fast_ok = (
+            metrics.num_samples >= c.frequency.min_samples_fast
+            and metrics.red_peak_to_peak >= c.fast_p2p_thresh
+            and metrics.red_transitions >= min_tr
+            and (
+                metrics.num_samples < c.frequency.min_samples_fft
+                or (
+                    metrics.band_ratio >= 0.45
+                    and c.frequency.min_strobe_hz <= metrics.dominant_hz <= c.frequency.max_strobe_hz
+                )
+            )
+        )
+        if red_fast_ok:
+            return True
+
+        # Ścieżka 4: Czysto biały stroboskop na dachu/grillu (bez aureoli, wyłącznie ścisłe 2D FFT)
+        if c.enable_white_flash and metrics.num_samples >= c.frequency.min_samples_fft:
+            w_min_hz = max(c.white_min_hz, c.frequency.min_strobe_hz)
+            white_fft_ok = (
+                metrics.full_white_p2p >= c.white_min_p2p
+                and metrics.white_transitions >= c.white_min_transitions
+                and metrics.white_band_rms >= c.white_fft_band_rms_thresh
+                and metrics.white_band_ratio >= c.white_fft_band_ratio_thresh
+                and w_min_hz <= metrics.white_dominant_hz <= c.frequency.max_strobe_hz
+            )
+            if white_fft_ok:
+                return True
+
+        return False
+
     def _update_classifier_gate(
         self, state: _TrackState, score: float | None
     ) -> tuple[bool, bool]:
-        """Aktualizuje wygładzone p(emergency) per track_id.
+        """Aktualizuje wygładzone p(emergency) per track_id (odporne na powtórzenia z reclassify-interval).
 
         Zwraca (cls_ok_now, cls_can_hold):
           - cls_ok_now: klasyfikator potwierdza pojazd w bieżącej klatce (EMA >= próg),
-          - cls_can_hold: track był już wielokrotnie potwierdzony i może utrzymać alert podczas zakrętu.
+          - cls_can_hold: track miał >=2 niezależne potwierdzenia i może utrzymać alert podczas zakrętu.
         """
         c = self.cfg
+        is_new_eval = False
         if score is not None:
             clamped = max(0.0, min(1.0, float(score)))
-            if state.cls_ema is None or c.classifier_ema_alpha >= 1.0:
-                state.cls_ema = clamped
+            interval = max(1, int(c.classifier_reclassify_interval))
+            if (
+                state.last_raw_cls_score is None
+                or abs(clamped - state.last_raw_cls_score) > 1e-4
+                or state.frames_since_cls_update >= interval
+            ):
+                is_new_eval = True
+                state.last_raw_cls_score = clamped
+                state.frames_since_cls_update = 1
+                if state.cls_ema is None or c.classifier_ema_alpha >= 1.0:
+                    state.cls_ema = clamped
+                else:
+                    a = max(0.05, min(1.0, c.classifier_ema_alpha))
+                    state.cls_ema = a * clamped + (1.0 - a) * state.cls_ema
             else:
-                a = max(0.05, min(1.0, c.classifier_ema_alpha))
-                state.cls_ema = a * clamped + (1.0 - a) * state.cls_ema
+                state.frames_since_cls_update += 1
 
         if not c.require_classifier:
             return True, True
@@ -364,13 +523,43 @@ class StrobeDetector:
             return False, False
 
         cls_ok_now = state.cls_ema >= c.classifier_threshold
-        if cls_ok_now:
+        if cls_ok_now and is_new_eval:
             state.cls_confirmed_frames += 1
 
-        # Histereza na zakrętach: już potwierdzony pojazd może podtrzymać alert podczas chwilowego spadku
-        # na uciętym boku, ale nigdy nie uruchomi alarmu na odrzuconym pojeździe (np. nocna laweta).
-        cls_can_hold = cls_ok_now or (state.cls_confirmed_frames >= 2 and state.cls_ema >= 0.25)
+        # Histereza na zakrętach: wymaga min. 2 NIEZALEŻNYCH potwierdzeń i EMA >= 0.42
+        # (eliminuje fałszywy alarm z 1 szumnej klatki powielonej przez reclassify-interval=3).
+        cls_can_hold = cls_ok_now or (
+            state.cls_confirmed_frames >= 2 and state.cls_ema >= c.classifier_hold_min_score
+        )
         return cls_ok_now, cls_can_hold
+
+    def _bridge_lost_track(
+        self, obs: VehicleObservation, current_obs_ids: set[int]
+    ) -> _TrackState | None:
+        """Przejmuje historię niedawno zaginionego tracka (1-4 kl. przerwy) o wysokim IoU."""
+        max_gap = self.cfg.track_bridge_max_gap_frames
+        if max_gap <= 0:
+            return None
+
+        best_tid: int | None = None
+        best_iou = self.cfg.track_bridge_iou_thresh
+        for tid, st in self._tracks.items():
+            if tid in current_obs_ids or st.last_box is None:
+                continue
+            gap = self._frame_idx - st.last_seen_frame
+            if gap < 1 or gap > max_gap:
+                continue
+            iou, _ = _overlap_metrics(obs.box, st.last_box)
+            if iou >= best_iou:
+                best_iou = iou
+                best_tid = tid
+
+        if best_tid is None:
+            return None
+
+        bridged = self._tracks.pop(best_tid)
+        self._tracks[obs.track_id] = bridged
+        return bridged
 
     def update(
         self,
@@ -382,12 +571,16 @@ class StrobeDetector:
         frame_h, frame_w = frame_bgr.shape[:2]
         active: list[ActiveVehicle] = []
         empty_metrics = FrequencyMetrics(0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0.0)
+        current_obs_ids = {obs.track_id for obs in observations}
+        use_delta = self.cfg.mode.lower() == "delta"
 
         for obs in observations:
             if not self._should_analyze(obs):
                 continue
 
             state = self._tracks.get(obs.track_id)
+            if state is None:
+                state = self._bridge_lost_track(obs, current_obs_ids)
             if state is None:
                 state = _TrackState(
                     zones=[
@@ -396,9 +589,12 @@ class StrobeDetector:
                             deque(maxlen=self._window_len),
                             deque(maxlen=self._window_len),
                         )
-                        for _ in range(4)
+                        for _ in range(3)
                     ],
                     maps=deque(maxlen=self.cfg.map_window_frames),
+                    blue_maps=deque(maxlen=self._window_len),
+                    red_maps=deque(maxlen=self._window_len),
+                    white_maps=deque(maxlen=self._window_len),
                 )
                 self._tracks[obs.track_id] = state
 
@@ -406,6 +602,8 @@ class StrobeDetector:
             edge_distorted = self._is_edge_distorted(obs.box, state.prev_box_w, frame_w)
             state.prev_box_w = box_w
             state.last_seen_frame = self._frame_idx
+            state.last_box = obs.box
+            state.last_label = obs.label
 
             cls_ok_now, cls_can_hold = self._update_classifier_gate(state, obs.classifier_score)
 
@@ -429,7 +627,11 @@ class StrobeDetector:
                 continue
 
             padded_bounds = padded_roi_bounds(
-                obs.box.to_tuple(), frame_w, frame_h, self.cfg.photometry.pad_top_ratio
+                obs.box.to_tuple(),
+                frame_w,
+                frame_h,
+                self.cfg.photometry.pad_top_ratio,
+                self.cfg.photometry.roof_height_ratio,
             )
 
             # Jeśli klasyfikator stanowczo odrzucił obiekt (nigdy nie potwierdził tracka),
@@ -440,37 +642,66 @@ class StrobeDetector:
                 continue
 
             if not edge_distorted:
-                roi_bgr, padded_bounds = extract_canonical_roi(
-                    frame_bgr, obs.box.to_tuple(), self.cfg.photometry
-                )
-                sample = analyze_roi_photometry(roi_bgr, self.cfg.photometry)
-                state.maps.append(sample.combined_map_small)
+                if use_delta:
+                    px1, py1, px2, py2 = padded_bounds
+                    crop = frame_bgr[py1:py2, px1:px2]
+                    d_sample = extract_delta_power_maps(crop, self.cfg.photometry)
+                    state.blue_maps.append(d_sample.blue_map_small)
+                    state.red_maps.append(d_sample.red_map_small)
+                    if self.cfg.enable_white_flash:
+                        state.white_maps.append(d_sample.white_map_small)
+                    state.maps.append(np.maximum(d_sample.blue_map_small, d_sample.red_map_small))
 
-                best_metrics: FrequencyMetrics | None = None
-                triggered = False
-                for zi, (b_val, r_val, t_val) in enumerate(sample.zone_energies):
-                    zb, zr, zt = state.zones[zi]
-                    zb.append(b_val)
-                    zr.append(r_val)
-                    zt.append(t_val)
-                    m = analyze_signal(
-                        np.asarray(zb, dtype=np.float32),
-                        np.asarray(zr, dtype=np.float32),
-                        np.asarray(zt, dtype=np.float32),
+                    blue_stack = np.stack(list(state.blue_maps), axis=0)
+                    red_stack = np.stack(list(state.red_maps), axis=0)
+                    white_stack = (
+                        np.stack(list(state.white_maps), axis=0)
+                        if (self.cfg.enable_white_flash and state.white_maps)
+                        else None
+                    )
+                    metrics, strobe_map = analyze_spatial_temporal(
+                        blue_stack,
+                        red_stack,
                         self.fps,
                         self.cfg.frequency,
+                        white_stack=white_stack,
+                        white_min_hz=self.cfg.white_min_hz,
                     )
-                    if best_metrics is None or (m.band_rms, m.peak_to_peak) > (
-                        best_metrics.band_rms,
-                        best_metrics.peak_to_peak,
-                    ):
-                        best_metrics = m
-                    if not triggered and self._evaluate_trigger(obs.label, m):
-                        triggered = True
-                        best_metrics = m
+                    state.last_strobe_map = strobe_map
+                    triggered = self._evaluate_delta_trigger(obs.label, metrics)
+                else:
+                    roi_bgr, padded_bounds = extract_canonical_roi(
+                        frame_bgr, obs.box.to_tuple(), self.cfg.photometry
+                    )
+                    sample = analyze_roi_photometry(roi_bgr, self.cfg.photometry)
+                    state.maps.append(sample.combined_map_small)
 
-                assert best_metrics is not None
-                metrics = best_metrics
+                    best_metrics: FrequencyMetrics | None = None
+                    triggered = False
+                    for zi, (b_val, r_val, t_val) in enumerate(sample.zone_energies):
+                        zb, zr, zt = state.zones[zi]
+                        zb.append(b_val)
+                        zr.append(r_val)
+                        zt.append(t_val)
+                        m = analyze_signal(
+                            np.asarray(zb, dtype=np.float32),
+                            np.asarray(zr, dtype=np.float32),
+                            np.asarray(zt, dtype=np.float32),
+                            self.fps,
+                            self.cfg.frequency,
+                        )
+                        if best_metrics is None or (m.band_rms, m.peak_to_peak) > (
+                            best_metrics.band_rms,
+                            best_metrics.peak_to_peak,
+                        ):
+                            best_metrics = m
+                        if not triggered and self._evaluate_trigger(obs.label, m):
+                            triggered = True
+                            best_metrics = m
+
+                    assert best_metrics is not None
+                    metrics = best_metrics
+
                 state.last_metrics = metrics
                 if metrics.dominant_hz > 0.0:
                     state.last_hz = metrics.dominant_hz
@@ -485,7 +716,17 @@ class StrobeDetector:
                     state.hold_remaining -= 1
 
             if state.hold_remaining > 0 and cls_can_hold:
-                rel = _localize_lightbar_relative(state.maps, self.cfg.max_lightbar_area_ratio)
+                if use_delta and state.last_strobe_map is not None:
+                    rel = _localize_lightbar_from_score_map(
+                        state.last_strobe_map,
+                        max_area_ratio=self.cfg.max_lightbar_area_ratio,
+                        min_peak=0.06,
+                    )
+                    if rel is None:
+                        rel = _localize_lightbar_relative(state.maps, self.cfg.max_lightbar_area_ratio)
+                else:
+                    rel = _localize_lightbar_relative(state.maps, self.cfg.max_lightbar_area_ratio)
+
                 if rel is not None:
                     if state.last_rel_lightbar is None:
                         state.last_rel_lightbar = rel
@@ -538,4 +779,6 @@ class StrobeDetector:
             active,
             iou_thresh=self.cfg.nms_iou_thresh,
             containment_thresh=self.cfg.nms_containment_thresh,
+            lightbar_iou_thresh=self.cfg.nms_lightbar_iou_thresh,
+            lightbar_containment_thresh=self.cfg.nms_lightbar_containment_thresh,
         )
