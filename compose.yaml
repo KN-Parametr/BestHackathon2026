@@ -1,5 +1,54 @@
 services:
+  frontend:
+    build:
+      context: ./frontend
+    ports:
+      - "${FRONTEND_PORT:-8080}:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: unless-stopped
+
+  backend:
+    build:
+      context: ./backend
+    # DL Streamer is amd64 only. On Apple Silicon this runs under emulation (slow, functional check only).
+    platform: linux/amd64
+    # Port 8000 is NOT published: the frontend proxies /api/ to it. For debugging, uncomment:
+    # ports:
+    #   - "127.0.0.1:8000:8000"
+    environment:
+      PIPELINE_ADAPTER: ${PIPELINE_ADAPTER:-dlstreamer}
+      PIPELINE_SRC_PATH: /app
+      PIPELINE_CONFIG: ${PIPELINE_CONFIG:-/app/configs/pipeline.yaml}
+      UPLOAD_DIR: /data/uploads
+      MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-2048}
+      JPEG_QUALITY: ${JPEG_QUALITY:-80}
+      QUEUE_SIZE: ${QUEUE_SIZE:-4}
+      MAX_SESSIONS: ${MAX_SESSIONS:-64}
+      CORS_ORIGINS: ${CORS_ORIGINS:-}
+    volumes:
+      # Pipeline code, configs and model weights (src/models/openvino/...). Read-only: the pipeline
+      # writes nothing under /app (bytecode writing is disabled in the image).
+      - ./src:/app:ro
+      - uploads:/data/uploads
+      - ./outputs:/outputs
+    healthcheck:
+      test:
+        - CMD
+        - python3
+        - -c
+        - "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=4).status == 200 else 1)"
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+    restart: unless-stopped
+
+  # Dataset / training / export tooling (NVIDIA GPU). Not started by `docker compose up`.
+  # Run with: docker compose run --rm trainer <command>  (naming the service enables its profile)
   trainer:
+    profiles: [train]
     build:
       context: ./src
     volumes:
@@ -7,8 +56,11 @@ services:
     gpus: all
     shm_size: 8gb
 
+  # Interactive DL Streamer dev shell. Start with: docker compose --profile dev run --rm dlstreamer
   dlstreamer:
-    image: intel/dlstreamer:latest
+    profiles: [dev]
+    image: intel/dlstreamer:2026.3.0-20261027-weekly-ubuntu24
+    platform: linux/amd64
     working_dir: /app
     environment:
       - PYTHONPATH=/app:/opt/intel/dlstreamer/gstreamer/lib/python3/dist-packages:/opt/intel/dlstreamer/python
@@ -17,11 +69,10 @@ services:
       - ./src:/app
       - ./data:/data
       - ./outputs:/outputs
-    # Na platformie Intela odkomentowac sekcję dla iGPU / NPU:
-    # devices:
-    #   - /dev/dri:/dev/dri
-    #   - /dev/accel:/dev/accel
+    # Intel iGPU / NPU: use the override files (compose.intel.yaml / compose.intel-npu.yaml).
     stdin_open: true
     tty: true
     command: ["bash"]
 
+volumes:
+  uploads:

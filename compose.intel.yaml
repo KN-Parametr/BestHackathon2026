@@ -1,0 +1,18 @@
+# Opt-in Intel iGPU override. Use together with compose.yaml:
+#   docker compose -f compose.yaml -f compose.intel.yaml up --build
+# Requires /dev/dri on the host (Linux with an Intel GPU driver). Without it, run CPU-only (no override).
+# Add compose.intel-npu.yaml as well to map the NPU.
+#
+# Group IDs must be numeric: the 'render' group does not exist inside the image and host GIDs differ.
+#   getent group video  | cut -d: -f3     -> VIDEO_GID  (image default 44)
+#   getent group render | cut -d: -f3     -> RENDER_GID (varies, commonly 109/110/992)
+# Put them in .env (see .env.example).
+services:
+  backend:
+    devices:
+      - /dev/dri:/dev/dri
+    group_add:
+      - "${VIDEO_GID:-44}"
+      - "${RENDER_GID:-109}"
+    environment:
+      PIPELINE_CONFIG: ${PIPELINE_CONFIG_INTEL:-/app/configs/pipeline_intel.yaml}

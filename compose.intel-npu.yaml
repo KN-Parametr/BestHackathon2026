@@ -1,0 +1,11 @@
+# Opt-in Intel NPU mapping, in addition to compose.intel.yaml:
+#   docker compose -f compose.yaml -f compose.intel.yaml -f compose.intel-npu.yaml up --build
+# Requires /dev/accel/accel0 on the host (Intel NPU driver loaded); `docker compose up` fails if the path is missing.
+# The shipped pipeline configs use CPU/GPU; to use the NPU set a model `device: NPU` in a config
+# (src/configs/*.yaml) and point PIPELINE_CONFIG at it.
+services:
+  backend:
+    devices:
+      - /dev/accel:/dev/accel
+    group_add:
+      - "${RENDER_GID:-109}"

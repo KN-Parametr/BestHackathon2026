@@ -78,6 +78,7 @@ class VehicleModelConfig:
     nireq: int = 4
     inference_interval: int = 1
     pre_process_backend: str | None = None
+    classes: str | None = None  # comma-separated labels kept as vehicle candidates (None = all)
 
     def validate_local(self) -> None:
         """Wymusza obecność lokalnych plików modelu (.xml i .bin) na dysku — zero chmury."""
@@ -141,3 +142,149 @@ def load_config(config_path: Path) -> StageAConfig:
             pre_process_backend=vm.get("pre_process_backend"),
         )
     )
+
+
+# ---------------------------------------------------------------------------------------------
+# Two-stage pipeline configuration (YOLO -> gvatrack -> ResNet light classifier -> temporal rule)
+# ---------------------------------------------------------------------------------------------
+
+SRC_DIR = Path(__file__).resolve().parents[1]
+DEFAULT_PIPELINE_CONFIG = SRC_DIR / "configs" / "pipeline.yaml"
+VALID_DEVICES = ("CPU", "GPU", "NPU", "AUTO")
+CLASSIFIER_MODES = ("openvino", "gvaclassify")
+TRACKING_TYPES = ("zero-term", "short-term-imageless", "zero-term-imageless")
+
+
+@dataclass
+class ClassifierConfig:
+    """Stage 2: emergency light-signal classifier on vehicle crops (IR from export_classifier_to_openvino.py)."""
+
+    xml: Path
+    mode: str = "openvino"            # "openvino" = crops in Python (exact training preprocessing);
+                                      # "gvaclassify" = in-pipeline element (see docs: padding differs)
+    labels: Path | None = None
+    model_proc: Path | None = None    # only used by mode=gvaclassify
+    device: str = "CPU"
+    threshold: float = 0.5            # emergency score counted as a positive frame
+    nireq: int = 2
+    image_size: int = 128             # must equal the IR input size
+    margin_px: float = 0.0            # context margin around the box (checkpoint margin_px is 0.0)
+    classify_interval: int = 1        # classify every Nth frame per track (scores are reused in between)
+    max_crops_per_frame: int = 8      # classify at most this many biggest vehicles per frame
+
+
+@dataclass
+class TrackingConfig:
+    type: str = "short-term-imageless"
+
+
+@dataclass
+class TemporalSettings:
+    n: int = 3
+    m: int = 5
+    cooldown_frames: int = 15
+    track_ttl_frames: int = 30
+
+
+@dataclass
+class OutputConfig:
+    draw_fps: bool = True
+    queue_size: int = 4               # appsink max-buffers (bounded, no frame dropping)
+
+
+@dataclass
+class PipelineConfig:
+    vehicle_model: VehicleModelConfig
+    classifier: ClassifierConfig
+    tracking: TrackingConfig
+    temporal: TemporalSettings
+    output: OutputConfig
+    source_path: Path | None = None
+
+    def validate(self) -> None:
+        vm, cl = self.vehicle_model, self.classifier
+        for name, dev in (("vehicle_model.device", vm.device), ("classifier.device", cl.device)):
+            if dev.split(".")[0].upper() not in VALID_DEVICES:
+                raise ValueError(f"{name} must be one of {VALID_DEVICES}, got {dev!r}")
+        if cl.mode not in CLASSIFIER_MODES:
+            raise ValueError(f"classifier.mode must be one of {CLASSIFIER_MODES}, got {cl.mode!r}")
+        if self.tracking.type not in TRACKING_TYPES:
+            raise ValueError(f"tracking.type must be one of {TRACKING_TYPES}, got {self.tracking.type!r}")
+        if not 0.0 < vm.threshold <= 1.0 or not 0.0 <= cl.threshold <= 1.0:
+            raise ValueError("vehicle_model.threshold must be in (0, 1], classifier.threshold in [0, 1]")
+        if min(vm.nireq, cl.nireq, vm.inference_interval, cl.classify_interval, cl.max_crops_per_frame,
+               self.output.queue_size) < 1:
+            raise ValueError("nireq, inference_interval, classify_interval, max_crops_per_frame, queue_size must be >= 1")
+        if cl.margin_px < 0 or cl.image_size < 8:
+            raise ValueError("classifier.margin_px must be >= 0 and image_size >= 8")
+        self.temporal_config()  # validates n/m/cooldown
+
+    def temporal_config(self):
+        from detection.temporal import TemporalConfig
+
+        t = self.temporal
+        cfg = TemporalConfig(
+            n=t.n, m=t.m, score_threshold=self.classifier.threshold,
+            cooldown_frames=t.cooldown_frames, track_ttl_frames=t.track_ttl_frames,
+        )
+        cfg.validate()
+        return cfg
+
+
+def _path(value: Any, base: Path) -> Path | None:
+    if not value:
+        return None
+    p = Path(str(value)).expanduser()
+    return p if p.is_absolute() else (base / p)
+
+
+def load_pipeline_config(config_path: Path | str | None = None) -> PipelineConfig:
+    """Load the two-stage pipeline YAML. Relative model paths are resolved against ``src/``."""
+    path = Path(config_path) if config_path else DEFAULT_PIPELINE_CONFIG
+    if not path.is_file():
+        raise FileNotFoundError(f"Pipeline config not found: {path}")
+    raw = _load_yaml_file(path)
+    vm, cl = raw.get("vehicle_model"), raw.get("classifier")
+    if not isinstance(vm, dict) or not vm.get("xml"):
+        raise ValueError(f"Missing 'vehicle_model.xml' in {path}")
+    if not isinstance(cl, dict) or not cl.get("xml"):
+        raise ValueError(f"Missing 'classifier.xml' in {path}")
+    tr, tp, out = (raw.get(k) or {} for k in ("tracking", "temporal", "output"))
+
+    cfg = PipelineConfig(
+        vehicle_model=VehicleModelConfig(
+            xml=_path(vm["xml"], SRC_DIR),
+            labels=_path(vm.get("labels"), SRC_DIR),
+            device=str(vm.get("device", "CPU")),
+            threshold=float(vm.get("threshold", 0.35)),
+            nireq=int(vm.get("nireq", 4)),
+            inference_interval=int(vm.get("inference_interval", 1)),
+            pre_process_backend=vm.get("pre_process_backend"),
+            classes=(str(vm["classes"]) if vm.get("classes") else None),
+        ),
+        classifier=ClassifierConfig(
+            xml=_path(cl["xml"], SRC_DIR),
+            mode=str(cl.get("mode", "openvino")),
+            labels=_path(cl.get("labels"), SRC_DIR),
+            model_proc=_path(cl.get("model_proc"), SRC_DIR),
+            device=str(cl.get("device", "CPU")),
+            threshold=float(cl.get("threshold", 0.5)),
+            nireq=int(cl.get("nireq", 2)),
+            image_size=int(cl.get("image_size", 128)),
+            margin_px=float(cl.get("margin_px", 0.0)),
+            classify_interval=int(cl.get("classify_interval", 1)),
+            max_crops_per_frame=int(cl.get("max_crops_per_frame", 8)),
+        ),
+        tracking=TrackingConfig(type=str(tr.get("type", "short-term-imageless"))),
+        temporal=TemporalSettings(
+            n=int(tp.get("n", 3)), m=int(tp.get("m", 5)),
+            cooldown_frames=int(tp.get("cooldown_frames", 15)),
+            track_ttl_frames=int(tp.get("track_ttl_frames", 30)),
+        ),
+        output=OutputConfig(
+            draw_fps=bool(out.get("draw_fps", True)), queue_size=int(out.get("queue_size", 4)),
+        ),
+        source_path=path,
+    )
+    cfg.validate()
+    return cfg

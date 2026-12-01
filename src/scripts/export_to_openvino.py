@@ -21,6 +21,7 @@ def export_yolo11_for_dlstreamer(
     fp16: bool = True,
     int8: bool = False,
     calib_data: Path | None = None,
+    name: str | None = None,
 ) -> tuple[Path, Path]:
     import openvino as ov
     from ultralytics import YOLO
@@ -34,7 +35,9 @@ def export_yolo11_for_dlstreamer(
     model = YOLO(str(weights_resolved))
     class_names = [str(model.names[i]) for i in sorted(model.names.keys())]
 
-    labels_path = output_dir / f"{weights_resolved.stem}_labels.txt"
+    stem = name or weights_resolved.stem
+    # With --name the layout is <out>/<name>.xml + labels.txt (what src/configs/pipeline*.yaml expect).
+    labels_path = output_dir / ("labels.txt" if name else f"{weights_resolved.stem}_labels.txt")
     labels_path.write_text("\n".join(class_names) + "\n", encoding="utf-8")
 
     export_kwargs: dict = {
@@ -71,7 +74,7 @@ def export_yolo11_for_dlstreamer(
         precision_tag = "fp32"
         compress_fp16 = False
 
-    final_xml = output_dir / f"{weights_resolved.stem}_{precision_tag}.xml"
+    final_xml = output_dir / (f"{stem}.xml" if name else f"{stem}_{precision_tag}.xml")
     ov.save_model(ov_model, str(final_xml), compress_to_fp16=compress_fp16)
 
     if exported_dir.exists() and exported_dir.resolve() != output_dir.resolve():
@@ -95,6 +98,7 @@ def main() -> None:
     parser.add_argument("--fp32", action="store_true", help="Zapisz w FP32 zamiast domyślnego FP16")
     parser.add_argument("--int8", action="store_true", help="Włącz kwantyzację INT8 (NNCF)")
     parser.add_argument("--data", type=Path, default=None, help="Plik dataset.yaml do kalibracji INT8")
+    parser.add_argument("--name", type=str, default=None, help="Nazwa pliku IR (<name>.xml) i labels.txt")
     args = parser.parse_args()
 
     export_yolo11_for_dlstreamer(
@@ -104,6 +108,7 @@ def main() -> None:
         fp16=not args.fp32,
         int8=args.int8,
         calib_data=args.data,
+        name=args.name,
     )
 
 

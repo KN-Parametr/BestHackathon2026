@@ -1,0 +1,38 @@
+# Intel production variant: YOLO and classifier on the iGPU (set a device to NPU to try it). Missing devices fall back to CPU (logged).
+# Relative paths are resolved against src/. Devices default to CPU; unavailable devices fall back to CPU.
+# (Only one level of nesting and no lists: this file must stay parseable by the PyYAML-free fallback.)
+vehicle_model:
+  xml: models/openvino/yolo11s/FP16/yolo11s.xml
+  labels: models/openvino/yolo11s/FP16/labels.txt
+  classes: "other_vehicle,emergency_vehicle"   # candidates passed to stage 2 (comma separated; empty = all)
+  device: GPU                  # iGPU; falls back to CPU if absent
+  threshold: 0.35              # detection confidence
+  nireq: 2
+  inference_interval: 1        # run YOLO on every Nth frame (gvatrack carries boxes in between)
+  pre_process_backend: opencv  # system-memory frames (needed for the appsink)
+
+tracking:
+  type: short-term-imageless   # zero-term | short-term-imageless | zero-term-imageless
+
+classifier:
+  mode: openvino               # openvino (exact training preprocessing) | gvaclassify (in-pipeline)
+  xml: models/openvino/cnn-binary-resnet18/FP16/cnn-binary-resnet18.xml
+  labels: models/openvino/cnn-binary-resnet18/FP16/labels.txt
+  model_proc: models/openvino/cnn-binary-resnet18/FP16/cnn-binary-resnet18.json
+  device: GPU
+  threshold: 0.5               # per-frame emergency score that counts as a positive frame
+  nireq: 2
+  image_size: 128
+  margin_px: 0.0               # matches the trained checkpoint (margin_px = 0.0)
+  classify_interval: 1         # classify every Nth frame per track, reuse score in between
+  max_crops_per_frame: 8
+
+temporal:
+  n: 3                         # positives required ...
+  m: 5                         # ... within the last m frames
+  cooldown_frames: 15          # keep alert this many frames after the rule stops holding
+  track_ttl_frames: 30
+
+output:
+  draw_fps: true
+  queue_size: 4

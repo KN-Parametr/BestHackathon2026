@@ -39,7 +39,58 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Waliduje lokalny model i wypisuje łańcuch potoku bez uruchamiania GStreamera",
     )
+    parser.add_argument(
+        "--analyze",
+        action="store_true",
+        help="Dwustopniowy potok (YOLO -> gvatrack -> ResNet -> N z M): zapisuje --output (MP4) i --jsonl",
+    )
+    parser.add_argument(
+        "--pipeline-config", type=Path, default=None, help="YAML dwustopniowego potoku (domyślnie configs/pipeline.yaml)"
+    )
+    parser.add_argument("--jsonl", type=Path, default=None, help="Plik JSONL z wynikiem dla każdej klatki (--analyze)")
     return parser.parse_args()
+
+
+def run_analysis(args: argparse.Namespace) -> int:
+    """CLI nad detection.api.iter_analysis (ten sam kod, który wywołuje backend)."""
+    import json
+    import threading
+
+    import cv2
+
+    from detection.api import iter_analysis
+    from detection.config import load_pipeline_config
+    from detection.dls_pipeline import build_pipeline_string, check_models
+
+    if args.dry_run:
+        cfg = load_pipeline_config(args.pipeline_config)
+        check_models(cfg)
+        print("[DRY-RUN OK] Modele zweryfikowane. Potok:")
+        print(build_pipeline_string(cfg, args.input.expanduser().resolve()))
+        return 0
+
+    writer = None
+    jsonl = args.jsonl.open("w", encoding="utf-8") if args.jsonl else None
+    frames = 0
+    try:
+        for out in iter_analysis(str(args.input), str(args.pipeline_config) if args.pipeline_config else None, threading.Event()):
+            if args.output is not None and writer is None:
+                h, w = out.annotated_frame.shape[:2]
+                args.output.parent.mkdir(parents=True, exist_ok=True)
+                writer = cv2.VideoWriter(str(args.output), cv2.VideoWriter_fourcc(*"mp4v"), 25.0, (w, h))
+            if writer is not None:
+                writer.write(out.annotated_frame)
+            if jsonl is not None:
+                jsonl.write(json.dumps({"frame_id": out.frame_id, "timestamp_ms": round(out.timestamp_ms, 3),
+                                        "pipeline_fps": round(out.pipeline_fps, 2), "result": out.result}) + "\n")
+            frames += 1
+    finally:
+        if writer is not None:
+            writer.release()
+        if jsonl is not None:
+            jsonl.close()
+    print(f"[OK] Przetworzono klatek: {frames}")
+    return 0
 
 
 def resolve_config(args: argparse.Namespace) -> StageAConfig:
@@ -69,6 +120,8 @@ def resolve_config(args: argparse.Namespace) -> StageAConfig:
 
 def main() -> int:
     args = parse_args()
+    if args.analyze:
+        return run_analysis(args)
     cfg = resolve_config(args)
 
     if args.dry_run:

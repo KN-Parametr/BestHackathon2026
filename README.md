@@ -1,5 +1,59 @@
 # HackathonBest2026
 
+## Run the demo
+
+Prerequisites: Docker with Compose v2. The target machine is an Intel x86-64 box (amd64); the Intel DL
+Streamer base image is amd64 only.
+
+1. **Models.** Copy the OpenVINO IR files (from the USB drive) so that these exist, relative to the repo root:
+
+   ```text
+   src/models/openvino/yolo11s/FP16/yolo11s.xml (+ .bin, labels.txt)
+   src/models/openvino/cnn-binary-resnet18/FP16/cnn-binary-resnet18.xml (+ .bin, .json, labels.txt)
+   ```
+
+   They are gitignored and mounted read-only into the backend (`./src` -> `/app`); nothing is baked into images.
+   If you only have checkpoints, export them with the trainer image (see `src/scripts/export_to_openvino.py` and
+   `src/scripts/export_classifier_to_openvino.py` for the exact arguments), for example:
+   `docker compose run --rm trainer python scripts/export_classifier_to_openvino.py --weights models/trained/cnn-binary-resnet18/best.pt --out-dir models/openvino/cnn-binary-resnet18/FP16 --name cnn-binary-resnet18`.
+
+2. **Start (CPU only, works on any machine):**
+
+   ```bash
+   docker compose up --build
+   ```
+
+3. **Open** <http://localhost:8080>, pick an MP4 and start the analysis. The backend (port 8000) is not
+   published; the frontend's nginx proxies `/api/` to it, including the WebSocket stream. To debug it directly,
+   uncomment the `ports` lines of `backend` in `compose.yaml`.
+
+4. **Intel iGPU / NPU (opt-in).** On a Linux host with `/dev/dri` (and `/dev/accel` for the NPU):
+
+   ```bash
+   docker compose -f compose.yaml -f compose.intel.yaml up --build                              # iGPU
+   docker compose -f compose.yaml -f compose.intel.yaml -f compose.intel-npu.yaml up --build   # iGPU + NPU device
+   ```
+
+   `compose.intel.yaml` maps `/dev/dri`, adds the `video`/`render` groups and switches the pipeline to
+   `configs/pipeline_intel.yaml`. Group IDs must be numeric and differ per host; set them in `.env`:
+   `VIDEO_GID=$(getent group video | cut -d: -f3)`, `RENDER_GID=$(getent group render | cut -d: -f3)`.
+   `compose.intel-npu.yaml` only maps the device; to run a model on the NPU set `device: NPU` in a config under
+   `src/configs/` and point `PIPELINE_CONFIG` at it. If a device is missing the pipeline falls back to CPU (logged),
+   but Docker refuses to start when a mapped device path does not exist on the host.
+
+5. **Apple Silicon / non-x86 hosts:** the backend runs as `linux/amd64` under emulation. This is fine for a
+   functional check but very slow; do not use it for performance numbers.
+
+Configuration (all optional, set in `.env`, see `.env.example` and `backend/README.md`): `FRONTEND_PORT` (8080),
+`PIPELINE_ADAPTER` (`dlstreamer` | `passthrough`), `PIPELINE_CONFIG`, `MAX_UPLOAD_MB` (2048; `frontend/nginx.conf`
+has `client_max_body_size 2g`, raise both together), `JPEG_QUALITY` (80), `QUEUE_SIZE` (4), `MAX_SESSIONS` (64),
+`CORS_ORIGINS`. Uploads live in the named volume `uploads` (`docker compose down -v` removes it); `./outputs`
+is mounted at `/outputs`.
+
+Stop with `docker compose down`. The `trainer` (profile `train`) and `dlstreamer` dev shell (profile `dev`) are
+not started by `docker compose up`; `docker compose run --rm trainer ...` still works because naming a profiled
+service enables it. Dev shell: `docker compose --profile dev run --rm dlstreamer`.
+
 ## Download datasets
 
 Run these commands from the repository root, next to `compose.yaml`.
