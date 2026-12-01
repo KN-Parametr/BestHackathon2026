@@ -50,3 +50,6 @@ __pycache__/
 *.pyc
 .venv/
 venv/
+
+# Downloaded datasets and temporary downloads
+/src/dataset/raw/

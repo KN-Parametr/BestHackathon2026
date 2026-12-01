@@ -4,3 +4,5 @@ services:
       context: ./src
     volumes:
       - ./src:/app
+    gpus: all
+    shm_size: 8gb
