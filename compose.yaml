@@ -6,12 +6,22 @@ services:
       - ./src:/app
     gpus: all
     shm_size: 8gb
-  # Usage: VIDEO_DIR=/home/me/videos docker compose up backend
-  backend:
-    build:
-      context: ./backend
-    ports:
-      - "8000:8000"
+
+  dlstreamer:
+    image: intel/dlstreamer:latest
+    working_dir: /app
+    environment:
+      - PYTHONPATH=/app:/opt/intel/dlstreamer/gstreamer/lib/python3/dist-packages:/opt/intel/dlstreamer/python
+      - MODELS_PATH=/app/models/ov
     volumes:
-      # Mounted at the same path inside the container, so the host path picked in Electron also resolves here.
-      - ${VIDEO_DIR:?set VIDEO_DIR to the folder holding the MP4 files}:${VIDEO_DIR}:ro
+      - ./src:/app
+      - ./data:/data
+      - ./outputs:/outputs
+    # Na platformie Intela odkomentowac sekcję dla iGPU / NPU:
+    # devices:
+    #   - /dev/dri:/dev/dri
+    #   - /dev/accel:/dev/accel
+    stdin_open: true
+    tty: true
+    command: ["bash"]
+
