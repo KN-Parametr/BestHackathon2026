@@ -4,6 +4,8 @@ services:
       context: ./src
     volumes:
       - ./src:/app
+    gpus: all
+    shm_size: 8gb
 
   dlstreamer:
     image: intel/dlstreamer:latest
@@ -15,10 +17,11 @@ services:
       - ./src:/app
       - ./data:/data
       - ./outputs:/outputs
-    # Na platformie Intela od organizatorów odkomentuj poniższą sekcję dla iGPU / NPU:
+    # Na platformie Intela odkomentowac sekcję dla iGPU / NPU:
     # devices:
     #   - /dev/dri:/dev/dri
     #   - /dev/accel:/dev/accel
     stdin_open: true
     tty: true
     command: ["bash"]
+

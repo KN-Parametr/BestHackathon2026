@@ -6,6 +6,7 @@
 out/
 cmake-build-*/
 .idea_modules/
+.claude/
 
 # --- VS Code ---
 .vscode/*
@@ -44,6 +45,7 @@ logs/
 node_modules/
 dist/
 build/
+!frontend/build/
 target/
 .gradle/
 __pycache__/
@@ -63,3 +65,12 @@ src/models/ov/
 *.onnx
 *.bin
 
+# Downloaded datasets and temporary downloads
+/src/dataset/raw/
+/src/dataset/processed/
+
+# Downloaded weights and training artifacts
+/src/models/pretrained/
+/src/models/trained/
+/src/models/openvino/
+/src/results/optimization/
