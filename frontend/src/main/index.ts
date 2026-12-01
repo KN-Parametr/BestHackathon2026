@@ -8,7 +8,13 @@ import { IPC_PICK_VIDEO, MEDIA_SCHEME, type PickedVideo } from '../shared/api'
 protocol.registerSchemesAsPrivileged([
   {
     scheme: MEDIA_SCHEME,
-    privileges: { standard: true, secure: true, stream: true, supportFetchAPI: true }
+    privileges: {
+      standard: true,
+      secure: true,
+      stream: true,
+      supportFetchAPI: true,
+      corsEnabled: true
+    }
   }
 ])
 
@@ -50,13 +56,22 @@ function createWindow(): BrowserWindow {
 app.whenReady().then(() => {
   electronApp.setAppUserModelId('com.besthackathon.emergencyvehicle')
 
-  protocol.handle(MEDIA_SCHEME, (request) => {
+  protocol.handle(MEDIA_SCHEME, async (request) => {
     const id = new URL(request.url).pathname.slice(1)
     const path = pickedVideos.get(id)
     if (!path) return new Response('Not found', { status: 404 })
-    return net.fetch(pathToFileURL(path).toString(), {
+    const upstream = await net.fetch(pathToFileURL(path).toString(), {
       headers: request.headers,
       method: request.method
+    })
+    // The renderer fetches this URL to upload the file, which is a cross-origin request.
+    // Only files picked in the dialog (unguessable ids) are served, so any origin is acceptable.
+    const headers = new Headers(upstream.headers)
+    headers.set('Access-Control-Allow-Origin', '*')
+    return new Response(upstream.body, {
+      status: upstream.status,
+      statusText: upstream.statusText,
+      headers
     })
   })
 

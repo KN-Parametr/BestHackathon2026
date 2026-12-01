@@ -5,25 +5,26 @@ import { useDetection } from '@renderer/hooks/useDetection'
 import { useVideo } from '@renderer/hooks/useVideo'
 
 export function LivePage(): React.JSX.Element {
-  const { video, pickVideo } = useVideo()
+  const { video, upload, pickVideo } = useVideo()
   const { state, result, fps, frameUrl, error, start, stop } = useDetection()
 
-  const handlePick = async (): Promise<void> => {
+  const handlePick = (): Promise<void> =>
     // A different video must never be analyzed against the old stream.
-    if (state === 'connecting' || state === 'live') stop()
-    await pickVideo()
-  }
+    pickVideo(() => {
+      if (state === 'connecting' || state === 'live') stop()
+    })
 
   return (
     <>
       <AppSidebar
         video={video}
+        upload={upload}
         result={result}
         fps={fps}
         state={state}
         error={error}
         onPickVideo={handlePick}
-        onStart={() => video && start(video.path)}
+        onStart={() => upload.status === 'ready' && start(upload.videoId)}
         onStop={stop}
       />
       <SidebarInset className="min-h-0 overflow-hidden">

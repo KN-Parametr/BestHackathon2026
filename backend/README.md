@@ -1,7 +1,7 @@
 # Backend
 
-FastAPI service with a WebSocket endpoint (`/ws/stream`) that accepts an MP4 path and streams per-frame JSON plus an
-annotated JPEG. Two frame sources, selected by `PIPELINE`:
+FastAPI service. A client uploads an MP4 over HTTP (`POST /videos`) and then analyses it over a WebSocket (`/ws/stream`),
+which streams per-frame JSON plus an annotated JPEG. Starting from an absolute path is still supported. Two frame sources, selected by `PIPELINE`:
 
 - `opencv` (default): plain OpenCV decoder (`app/pipeline/opencv_pipeline.py`), no detector. Works on any machine.
 - `dlstreamer`: Intel DL Streamer pipeline (`app/pipeline/gst_pipeline.py`) with the teammates' YOLO detector from
@@ -20,12 +20,13 @@ Locally with OpenCV only (needs Python with `pip install -r requirements.txt`):
 In Docker with DL Streamer (from the repo root; the base image is `intel/dlstreamer:${DLSTREAMER_TAG}`, default
 `latest` like the teammates' setup, pin a tag after the first successful run):
 
-    VIDEO_DIR=/path/to/videos docker compose up --build backend
+    docker compose up --build backend
     curl localhost:8000/health
 
 `./src` is mounted read-only at `/app` and `PYTHONPATH` includes it, so `detection.config` / `detection.builder` and the
-YAML configs are reused, not copied. `VIDEO_DIR` is mounted at the same path inside the container, so the path the
-client sends in `start` must be valid there. For iGPU / NPU uncomment the `devices:` lines of the `backend` service in
+YAML configs are reused, not copied. No video folder has to be mounted: uploads go to the named volume `evd-uploads`
+(mounted at `/uploads`, `UPLOAD_DIR=/uploads`). Only for path mode, uncomment the optional bind mount in
+`compose.yaml` and mount the folder at the same path the client sends in `start`. For iGPU / NPU uncomment the `devices:` lines of the `backend` service in
 `compose.yaml` (the container runs as root so the device nodes are readable).
 
 Tests: `pip install -r requirements-dev.txt && pytest` (or `docker compose run --rm backend pytest`).
@@ -40,6 +41,10 @@ the local OpenCV build has no such encoder.
 | `DEVICE` | from the YAML | overrides the device: `CPU`, `GPU`, `NPU`, `AUTO` |
 | `DETECT_THRESHOLD` | from the YAML | overrides the YOLO threshold (0-1) |
 | `SHOW_RAW_DETECTIONS` | `false` | debug overlay: also draw every YOLO detection (blue, with label and track id). The JSON still lists only confirmed vehicles |
+| `UPLOAD_DIR` | `/tmp/evd-uploads` | where uploads are stored as `<video_id>.mp4`; created on startup (compose: `/uploads`, a named volume) |
+| `UPLOAD_TTL_HOURS` | `6` | stored `.mp4` / `.mp4.part` files older than this are deleted on startup and before each upload |
+| `MAX_UPLOAD_MB` | `2048` | upload size cap; larger bodies get 413 `too_large` and the partial file is deleted |
+| `CORS_ORIGINS` | `*` | comma-separated allowed origins for the HTTP endpoints; `*` is acceptable only because the service is local-only |
 | `CANDIDATE_CLASSES` | `["ambulance","police","fire_truck"]` | JSON list of YOLO labels forwarded to the flashing-light stage |
 
 Pre-processing: `appsink` frames must be readable from Python, so when the YAML leaves `pre_process_backend` empty the
@@ -76,8 +81,21 @@ If the pendrive already holds an OpenVINO folder (`.xml`, `.bin`, `labels.txt`),
   frame pacing / drop reporting with the appsink, `opencv` pre-processing with GPU/NPU inference, which devices work,
   and any FPS number.
 
+## Upload endpoints
+- `POST /videos`: body is the raw file bytes (`Content-Type: video/mp4`, optional `X-Filename`; no multipart). Streamed to
+  disk in chunks, never held in memory. The first bytes must contain an MP4 `ftyp` box at offset 4.
+  `201 {"video_id":"<32 hex>","size_bytes":n}`. Errors, as top-level `{"code","message"}`: `empty_video` (400),
+  `unsupported_format` (415), `too_large` (413). A rejected upload leaves no file behind.
+- `DELETE /videos/{video_id}`: `204`, or `404` (`not_found`) for an unknown or malformed id.
+- Flow: `POST /videos` -> take `video_id` -> WebSocket `start` with that id -> optionally `DELETE` when done. Files that
+  are never deleted expire after `UPLOAD_TTL_HOURS`.
+- Upload validation checks the container signature only; a corrupt MP4 is reported later by the pipeline (`unreadable` /
+  `empty_video`) when the WebSocket `start` opens it.
+
 ## WebSocket `/ws/stream` (proposal, pending agreement with the frontend)
-Client: `{"type":"start","path":"/abs/clip.mp4"}`, `{"type":"stop"}`.
+Client: `{"type":"start","video_id":"<32 hex>"}` or `{"type":"start","path":"/abs/clip.mp4"}` (exactly one, otherwise
+`bad_message`; a malformed `video_id` is also `bad_message`; an unknown one is `file_not_found` followed by `status ended`),
+and `{"type":"stop"}`. Outgoing messages are serialized, so a frame's JSON text is always immediately followed by its JPEG.
 Server, per frame: text `{"type":"frame","frame_id","pts_ms","width","height","pipeline_fps","dropped_frames","result":{"emergency_active","vehicles":[{"confidence","box_2d"}]}}`
 then one binary annotated JPEG. Also `{"type":"status","state":"started|ended|stopped"}` and
 `{"type":"error","code","message"}` (always followed by `status ended`). The socket stays open after a video ends.

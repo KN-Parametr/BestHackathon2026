@@ -10,7 +10,7 @@ export interface Detection {
   fps: number | null
   frameUrl: string | null
   error: string | null
-  start: (path: string) => void
+  start: (videoId: string) => void
   stop: () => void
 }
 
@@ -45,7 +45,7 @@ export function useDetection(): Detection {
   }, [clearOutput])
 
   const start = useCallback(
-    (path: string): void => {
+    (videoId: string): void => {
       clientRef.current?.stop()
       clearOutput()
       setError(null)
@@ -55,7 +55,7 @@ export function useDetection(): Detection {
       clientRef.current = client
       const current = (): boolean => clientRef.current === client
 
-      client.start(path, {
+      client.start(videoId, {
         onStatus: (status) => {
           if (!current()) return
           if (status === 'started') {

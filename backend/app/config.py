@@ -30,3 +30,11 @@ class Settings(BaseSettings):
 
     # Debug overlay: also draw every YOLO detection (JSON still lists only confirmed vehicles).
     show_raw_detections: bool = False
+
+    # Video upload (POST /videos). Files live at <upload_dir>/<video_id>.mp4 and expire after upload_ttl_hours.
+    upload_dir: str = "/tmp/evd-uploads"
+    upload_ttl_hours: float = Field(6, gt=0)
+    max_upload_mb: int = Field(2048, ge=1)
+
+    # Comma-separated allowed CORS origins. "*" is acceptable only because the service is local-only.
+    cors_origins: str = "*"

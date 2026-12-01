@@ -47,3 +47,9 @@ class FakePipeline:
 @pytest.fixture
 def region():
     return Region(label="ambulance", confidence=0.9, box=(10, 10, 30, 30), track_id=1)
+
+
+@pytest.fixture(autouse=True)
+def _isolated_upload_dir(tmp_path, monkeypatch):
+    """Settings() reads UPLOAD_DIR; keep every test away from the real default folder."""
+    monkeypatch.setenv("UPLOAD_DIR", str(tmp_path / "uploads"))

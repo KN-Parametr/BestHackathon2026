@@ -1,10 +1,13 @@
-"""FastAPI entry point: GET /health and WS /ws/stream."""
+"""FastAPI entry point: GET /health, POST/DELETE /videos and WS /ws/stream."""
 
 from fastapi import FastAPI, WebSocket
+from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import Settings
 from app.pipeline.light_stage import StubAdapter
 from app.pipeline.video_input import create_pipeline
+from app.storage.uploads import UploadStore
+from app.transport.http_upload import build_router
 from app.transport.ws_session import AdapterFactory, PipelineFactory, StreamSession
 
 
@@ -15,6 +18,12 @@ def create_app(
 ) -> FastAPI:
     settings = settings or Settings()
     app = FastAPI(title="Emergency vehicle detection backend")
+    origins = [o.strip() for o in settings.cors_origins.split(",") if o.strip()]
+    app.add_middleware(CORSMiddleware, allow_origins=origins, allow_methods=["*"], allow_headers=["*"])
+
+    store = UploadStore(settings.upload_dir, settings.upload_ttl_hours)  # creates the folder
+    store.cleanup_expired()
+    app.include_router(build_router(store, settings.max_upload_mb * 1024 * 1024))
 
     @app.get("/health")
     def health() -> dict[str, str]:
@@ -22,7 +31,7 @@ def create_app(
 
     @app.websocket("/ws/stream")
     async def stream(websocket: WebSocket) -> None:
-        await StreamSession(websocket, settings, pipeline_factory, adapter_factory).serve()
+        await StreamSession(websocket, settings, pipeline_factory, adapter_factory, store).serve()
 
     return app
 

@@ -11,13 +11,16 @@ import {
   SidebarGroupLabel,
   SidebarHeader
 } from '@renderer/components/ui/sidebar'
+import { Progress } from '@renderer/components/ui/progress'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import type { DetectionState } from '@renderer/hooks/useDetection'
+import type { UploadState } from '@renderer/hooks/useVideo'
 import type { PickedVideo } from '../../../shared/api'
 import type { FrameResult } from '../../../shared/contract'
 
 interface AppSidebarProps {
   video: PickedVideo | null
+  upload: UploadState
   result: FrameResult
   fps: number | null
   state: DetectionState
@@ -37,6 +40,7 @@ const BACKEND_LABEL: Record<DetectionState, string> = {
 
 export function AppSidebar({
   video,
+  upload,
   result,
   fps,
   state,
@@ -73,6 +77,12 @@ export function AppSidebar({
             ) : (
               <p className="text-muted-foreground text-sm">No video selected</p>
             )}
+            {upload.status === 'uploading' && (
+              <div className="flex flex-col gap-1">
+                <Progress value={upload.percent} />
+                <p className="text-muted-foreground text-sm">Uploading… {upload.percent}%</p>
+              </div>
+            )}
             {state === 'live' ? (
               <Button variant="destructive" onClick={onStop}>
                 <Square />
@@ -84,10 +94,13 @@ export function AppSidebar({
                 Connecting…
               </Button>
             ) : (
-              <Button disabled={!video} onClick={onStart}>
+              <Button disabled={upload.status !== 'ready'} onClick={onStart}>
                 <Play />
                 Start analysis
               </Button>
+            )}
+            {upload.status === 'error' && (
+              <p className="text-destructive/80 text-sm">{upload.message}</p>
             )}
             {error && <p className="text-destructive/80 text-sm">{error}</p>}
           </SidebarGroupContent>

@@ -25,8 +25,8 @@ export interface BackendHandlers {
 }
 
 export interface BackendClient {
-  /** Opens a connection and asks the backend to analyze the MP4 at `path`. */
-  start(path: string, handlers: BackendHandlers): void
+  /** Opens a connection and asks the backend to analyze the uploaded video `videoId`. */
+  start(videoId: string, handlers: BackendHandlers): void
   /** Stops the analysis and closes the connection. Safe to call at any time. */
   stop(): void
 }
@@ -59,7 +59,7 @@ export function createBackendClient(url: string = BACKEND_WS_URL): BackendClient
   }
 
   return {
-    start(path, handlers): void {
+    start(videoId, handlers): void {
       close()
       let ws: WebSocket
       try {
@@ -81,7 +81,7 @@ export function createBackendClient(url: string = BACKEND_WS_URL): BackendClient
       }
 
       ws.onopen = (): void => {
-        ws.send(JSON.stringify({ type: 'start', path }))
+        ws.send(JSON.stringify({ type: 'start', video_id: videoId }))
       }
 
       ws.onmessage = (event: MessageEvent): void => {

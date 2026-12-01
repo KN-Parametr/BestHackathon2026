@@ -36,14 +36,22 @@ services:
       - PYTHONPATH=/backend:/app:/opt/intel/dlstreamer/gstreamer/lib/python3/dist-packages:/opt/intel/dlstreamer/python
       - PIPELINE=dlstreamer
       - DETECTOR_CONFIG=/app/configs/stage_a_trained.yaml
+      - UPLOAD_DIR=/uploads
+      # - MAX_UPLOAD_MB=2048
+      # - UPLOAD_TTL_HOURS=6
+      # - CORS_ORIGINS=*              # comma-separated; "*" is fine for a local-only service
       # - DEVICE=CPU                  # override the config's device: CPU | GPU | NPU | AUTO
       # - DETECT_THRESHOLD=0.35
       # - SHOW_RAW_DETECTIONS=true    # debug overlay with every YOLO detection
     volumes:
       - ./src:/app:ro
-      # Videos must be visible at the same path the client sends in the WebSocket "start" message.
-      - ${VIDEO_DIR:?set VIDEO_DIR to the folder with the MP4 files}:${VIDEO_DIR}:ro
+      - evd-uploads:/uploads
+      # Optional, only for path mode ({"type":"start","path":...}): mount a folder at the same path the client sends.
+      # - /path/to/videos:/path/to/videos:ro
     # Na platformie Intela odkomentowac sekcję dla iGPU / NPU:
     # devices:
     #   - /dev/dri:/dev/dri
     #   - /dev/accel:/dev/accel
+
+volumes:
+  evd-uploads:

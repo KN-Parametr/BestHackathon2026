@@ -20,6 +20,7 @@ from app.pipeline.decision import Decider
 from app.pipeline.light_stage import FlashingLightAdapter
 from app.pipeline.metrics import PipelineMetrics
 from app.pipeline.types import FramePipeline, PipelineError
+from app.storage.uploads import UploadStore
 from app.schemas import (ClientMessage, ErrorMessage, FrameMessage, FrameResult, StartMessage, StatusMessage,
                          StopMessage)
 
@@ -61,7 +62,10 @@ class _Run:
 
 class StreamSession:
     def __init__(self, websocket: WebSocket, settings: Settings, pipeline_factory: PipelineFactory,
-                 adapter_factory: AdapterFactory):
+                 adapter_factory: AdapterFactory, store: UploadStore):
+        self._store = store
+        # Serializes outgoing messages: a frame's JSON and its JPEG must never have another message between them.
+        self._send_lock = asyncio.Lock()
         self._ws = websocket
         self._settings = settings
         self._pipeline_factory = pipeline_factory
@@ -82,18 +86,27 @@ class StreamSession:
         try:
             message = ClientMessage.validate_python(json.loads(raw))
         except (ValueError, ValidationError):
-            await self._send_error("bad_message", 'Expected {"type":"start","path":...} or {"type":"stop"}')
+            await self._send_error("bad_message", 'Expected {"type":"start","video_id":...} or {"type":"start","path":...} (exactly one) or {"type":"stop"}')
             return
         if isinstance(message, StartMessage):
-            await self._start(message.path)
+            await self._start(message)
         elif isinstance(message, StopMessage):
             await self._stop()
 
-    async def _start(self, path: str) -> None:
+    async def _start(self, message: StartMessage) -> None:
         if self._run is not None and not self._run.sender.done():
             await self._send_error("already_running", "A video is already being processed; send stop first")
             return
         await self._shutdown_run()  # reap a finished previous run
+        if message.video_id is not None:
+            stored = self._store.path_for(message.video_id)
+            if stored is None or not stored.is_file():
+                await self._send_error("file_not_found", f"Unknown video_id: {message.video_id}")
+                await self._send(StatusMessage(state="ended"))
+                return
+            path = str(stored)
+        else:
+            path = message.path
         run = _Run(self._settings.queue_size, self._settings.fps_window_seconds)
         try:
             run.pipeline = self._pipeline_factory(path, self._settings)
@@ -196,12 +209,14 @@ class StreamSession:
             message = FrameMessage(
                 frame_id=item.frame_id, pts_ms=item.pts_ms, width=item.width, height=item.height,
                 pipeline_fps=item.pipeline_fps, dropped_frames=run.metrics.dropped, result=item.result)
-            await self._ws.send_text(message.model_dump_json())
-            await self._ws.send_bytes(item.jpeg)
+            async with self._send_lock:
+                await self._ws.send_text(message.model_dump_json())
+                await self._ws.send_bytes(item.jpeg)
             run.metrics.tick()  # the frame has now completed the whole path, including delivery
 
     async def _send(self, message) -> None:
-        await self._ws.send_text(message.model_dump_json())
+        async with self._send_lock:
+            await self._ws.send_text(message.model_dump_json())
 
     async def _send_error(self, code: str, message: str) -> None:
         await self._send(ErrorMessage(code=code, message=message))

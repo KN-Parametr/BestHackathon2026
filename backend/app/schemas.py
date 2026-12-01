@@ -1,6 +1,6 @@
 """Typed messages. FrameResult is the exact challenge object; everything else is envelope."""
 
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 
@@ -42,8 +42,17 @@ class FrameResult(BaseModel):
 
 # Client -> server.
 class StartMessage(BaseModel):
+    """Exactly one of video_id (an uploaded video) or path (absolute path readable by the backend)."""
+
     type: Literal["start"]
-    path: str
+    video_id: Optional[str] = Field(None, pattern=r"^[0-9a-f]{32}$")
+    path: Optional[str] = None
+
+    @model_validator(mode="after")
+    def _exactly_one_source(self):
+        if (self.video_id is None) == (self.path is None):
+            raise ValueError("give exactly one of video_id or path")
+        return self
 
 
 class StopMessage(BaseModel):
