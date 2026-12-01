@@ -143,6 +143,7 @@ def build_pipeline(
     benchmark: bool = False,
     stage_override: str | None = None,
     encoder_override: tuple[str, str] | None = None,
+    stage_a_overlay: dict | None = None,
 ) -> str:
     """Tworzy kompletny łańcuch potoku Intel DL Streamer dla wybranego etapu ('a', 'classify' lub 'strobe')."""
     stage = (stage_override or cfg.stage).lower()
@@ -154,14 +155,24 @@ def build_pipeline(
     gvadetect = build_gvadetect_element(cfg)
 
     if stage == "a":
+        video_format = "BGRx"
+        overlay = "gvawatermark"
+        if stage_a_overlay is not None:
+            video_format = "BGR"
+            module = Path(__file__).resolve().parents[1] / "yolo_polishing" / "overlay.py"
+            options = json.dumps(stage_a_overlay, separators=(",", ":")).replace('"', '\\"')
+            overlay = (
+                "gvametaconvert add-empty-results=true ! "
+                f'gvapython module="{module}" class=YoloOverlay function=process_frame kwarg="{options}"'
+            )
         core = (
             f'filesrc location="{input_resolved}" ! '
             f"decodebin3 ! "
-            f"videoconvert ! video/x-raw,format=BGRx ! "
+            f"videoconvert ! video/x-raw,format={video_format} ! "
             f"queue ! "
             f"{gvadetect} ! "
             f"queue ! "
-            f"gvawatermark ! "
+            f"{overlay} ! "
             f"gvafpscounter"
         )
     elif stage in ("classify", "strobe"):
