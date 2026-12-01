@@ -1,0 +1,8 @@
+# Runtime dependencies (pinned). Versions were installed and unit-tested on Python 3.14 (macOS);
+# the container (Ubuntu 24.04 base image) uses its own Python, which has not been verified here.
+fastapi==0.121.0
+uvicorn[standard]==0.38.0
+pydantic==2.12.3
+pydantic-settings==2.11.0
+numpy==2.3.4
+opencv-python-headless==4.13.0.92

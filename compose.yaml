@@ -6,3 +6,12 @@ services:
       - ./src:/app
     gpus: all
     shm_size: 8gb
+  # Usage: VIDEO_DIR=/home/me/videos docker compose up backend
+  backend:
+    build:
+      context: ./backend
+    ports:
+      - "8000:8000"
+    volumes:
+      # Mounted at the same path inside the container, so the host path picked in Electron also resolves here.
+      - ${VIDEO_DIR:?set VIDEO_DIR to the folder holding the MP4 files}:${VIDEO_DIR}:ro
