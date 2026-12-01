@@ -24,8 +24,25 @@ classifier:
   nireq: 2
   image_size: 128
   margin_px: 0.0               # matches the trained checkpoint (margin_px = 0.0)
-  classify_interval: 1         # classify every Nth frame per track, reuse score in between
+  classify_interval: 3         # only for tracks with a full, negative window; new/active tracks: every frame
   max_crops_per_frame: 8
+
+# Flashing-light evidence (detection/flash.py). off = CNN + N-of-M only; gate = additionally require flashing red/blue.
+# Thresholds are NOT tuned on real clips yet: run evaluation/eval_clips.py (off vs gate) before switching to gate.
+flash:
+  mode: "off"        # quoted: bare off is a YAML boolean
+  window_ms: 1000
+  min_obs: 6
+  min_area: 0.02               # min red+blue pixel fraction of the light ROI at the signal peak
+  min_modulation: 0.5
+  roi_top_fraction: 0.45
+  threshold: 0.5               # flash_score counted as "flashing" ...
+  k: 3                         # ... in at least k ...
+  l: 6                         # ... of the last l frames
+  strong_threshold: 0.8        # with CNN >= fast_cnn_score: N drops to fast_n (faster TTAL)
+  fast_n: 2
+  fast_cnn_score: 0.9
+  yolo_prior_bonus: 0.1        # CNN threshold lowered by this when YOLO itself labels the box emergency_vehicle
 
 temporal:
   n: 3                         # positives required ...

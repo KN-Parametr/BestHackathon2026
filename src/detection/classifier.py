@@ -43,31 +43,60 @@ class OpenVinoClassifier:
             raise ModelNotFoundError(f"Classifier IR not found: {xml} (+ .bin). Export it with "
                                      "scripts/export_classifier_to_openvino.py")
         self.size, self.margin = image_size, margin_px
+        core = ov.Core()
         try:
-            core = ov.Core()
-            self._compiled = core.compile_model(
-                core.read_model(str(xml)), device, {"PERFORMANCE_HINT": "LATENCY"})
+            model = core.read_model(str(xml))
         except Exception as exc:  # noqa: BLE001
-            raise PipelineError(f"Cannot compile classifier {xml} on {device}: {exc}") from exc
+            raise PipelineError(f"Cannot read classifier {xml}: {exc}") from exc
+        # One infer() per frame for all crops needs a dynamic batch. Not every model/device accepts it
+        # (e.g. NPU), so fall back to the static batch-1 IR and one infer() per crop.
+        self.batched = False
+        self._compiled = None
+        if list(model.input(0).shape)[0] == 1:
+            try:
+                model.reshape({0: [-1, 3, image_size, image_size]})
+                self._compiled = core.compile_model(model, device, {"PERFORMANCE_HINT": "LATENCY"})
+                self.batched = True
+            except Exception as exc:  # noqa: BLE001
+                log.warning("Dynamic-batch classifier unavailable on %s (%s); classifying crop by crop", device, exc)
+                model = core.read_model(str(xml))
+        if self._compiled is None:
+            try:
+                self._compiled = core.compile_model(model, device, {"PERFORMANCE_HINT": "LATENCY"})
+            except Exception as exc:  # noqa: BLE001
+                raise PipelineError(f"Cannot compile classifier {xml} on {device}: {exc}") from exc
         self._request = self._compiled.create_infer_request()
-        shape = list(self._compiled.input(0).shape)
-        if shape[-2:] != [image_size, image_size]:
+        shape = list(self._compiled.input(0).partial_shape) if self.batched else list(self._compiled.input(0).shape)
+        if [str(d) for d in shape[-2:]] != [str(image_size), str(image_size)]:
             raise PipelineError(f"Classifier IR input {shape} does not match image_size={image_size}")
+        log.info("Classifier on %s: %s", device, "dynamic batch" if self.batched else "batch 1 per crop")
+
+    def _prepare(self, frame_bgr: np.ndarray, box: Sequence[float]) -> np.ndarray | None:
+        try:
+            crop = extract_roi(frame_bgr, box, margin=self.margin)
+        except ValueError:
+            return None
+        if crop.shape[0] < 2 or crop.shape[1] < 2:
+            return None
+        return letterbox_rgb(cv2.cvtColor(crop, cv2.COLOR_BGR2RGB), self.size).transpose(2, 0, 1)
 
     def scores(self, frame_bgr: np.ndarray, boxes: Sequence[Sequence[float]]) -> list[float | None]:
         """Emergency probability per box (None for an unusable crop)."""
-        out: list[float | None] = []
-        for box in boxes:
-            try:
-                crop = extract_roi(frame_bgr, box, margin=self.margin)
-            except ValueError:
-                out.append(None)
-                continue
-            if crop.shape[0] < 2 or crop.shape[1] < 2:
-                out.append(None)
-                continue
-            rgb = letterbox_rgb(cv2.cvtColor(crop, cv2.COLOR_BGR2RGB), self.size)
-            tensor = np.ascontiguousarray(rgb.transpose(2, 0, 1)[None], dtype=np.float32)
-            probs = self._request.infer({0: tensor})[self._compiled.output(0)]
-            out.append(float(probs.reshape(-1)[EMERGENCY_INDEX]))
+        chw = [self._prepare(frame_bgr, b) for b in boxes]
+        valid = [i for i, t in enumerate(chw) if t is not None]
+        out: list[float | None] = [None] * len(boxes)
+        if not valid:
+            return out
+        if self.batched:
+            batch = np.empty((len(valid), 3, self.size, self.size), dtype=np.float32)
+            for j, i in enumerate(valid):
+                batch[j] = chw[i]
+            probs = self._request.infer({0: batch})[self._compiled.output(0)].reshape(len(valid), -1)
+            for j, i in enumerate(valid):
+                out[i] = float(probs[j, EMERGENCY_INDEX])
+        else:
+            for i in valid:
+                tensor = np.ascontiguousarray(chw[i][None], dtype=np.float32)
+                probs = self._request.infer({0: tensor})[self._compiled.output(0)]
+                out[i] = float(probs.reshape(-1)[EMERGENCY_INDEX])
         return out

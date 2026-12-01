@@ -57,14 +57,25 @@ class TemporalConfirmer:
     def __post_init__(self) -> None:
         self.config.validate()
 
-    def update(self, frame_index: int, track_id: int, score: float | None) -> TrackDecision:
+    def is_stable(self, track_id: int) -> bool:
+        """Track has a full window of scores and is not (yet) active: it may be classified less often."""
+        state = self._tracks.get(track_id)
+        return state is not None and not state.active and len(state.scores) >= self.config.m
+
+    def update(self, frame_index: int, track_id: int, score: float | None, *,
+               threshold: float | None = None, n: int | None = None) -> TrackDecision:
         """Register one fresh observation (emergency score in [0, 1]) of a track and decide.
 
         ``score=None`` means "no new classification this frame": the track is marked as seen and
         its current decision is returned unchanged (window and cool-down only advance on fresh
         scores, so N/M/cool-down count classified observations).
+
+        ``threshold`` / ``n`` optionally override the configured per-frame threshold and N for this
+        call only (used for the YOLO prior and the strong-flash fast path); N never exceeds M.
         """
         cfg = self.config
+        thr = cfg.score_threshold if threshold is None else threshold
+        need = cfg.n if n is None else max(1, min(n, cfg.m))
         state = self._tracks.get(track_id)
         if state is None:
             state = self._tracks[track_id] = TrackState(scores=deque(maxlen=cfg.m))
@@ -72,13 +83,13 @@ class TemporalConfirmer:
         if score is None:
             n_scores = len(state.scores)
             return TrackDecision(
-                state.active, sum(1 for s in state.scores if s >= cfg.score_threshold), n_scores,
+                state.active, sum(1 for s in state.scores if s >= thr), n_scores,
                 sum(state.scores) / n_scores if n_scores else 0.0,
             )
         state.scores.append(min(1.0, max(0.0, float(score))))
 
-        positives = sum(1 for s in state.scores if s >= cfg.score_threshold)
-        holds = positives >= cfg.n
+        positives = sum(1 for s in state.scores if s >= thr)
+        holds = positives >= need
         if holds:
             state.active = True
             state.hold_left = cfg.cooldown_frames

@@ -104,7 +104,11 @@ def test_classify_interval_policy():
     a = FrameAnalyzer(cfg(), classify_interval=3)
     assert a.needs_score(1, 0)
     a.process(0, [Candidate(1, (1, 1, 50, 50), 0.9, 0.9)], 640, 480)
-    assert not a.needs_score(1, 1) and not a.needs_score(1, 2) and a.needs_score(1, 3)
+    assert a.needs_score(1, 1)  # window not full yet: new tracks are classified every frame
+    for i in range(1, 5):
+        a.process(i, [Candidate(1, (1, 1, 50, 50), 0.9, 0.0)], 640, 480)
+    # window full and not active -> throttled to every 3rd frame
+    assert not a.needs_score(1, 5) and not a.needs_score(1, 6) and a.needs_score(1, 7)
 
 
 def test_letterbox_matches_training_layout():

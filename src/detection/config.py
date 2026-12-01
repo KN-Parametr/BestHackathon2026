@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import dataclasses
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+from detection.flash import FlashConfig
 
 
 def _parse_simple_yaml(text: str) -> dict[str, Any]:
@@ -199,9 +202,11 @@ class PipelineConfig:
     tracking: TrackingConfig
     temporal: TemporalSettings
     output: OutputConfig
+    flash: FlashConfig = field(default_factory=FlashConfig)
     source_path: Path | None = None
 
     def validate(self) -> None:
+        self.flash.validate()
         vm, cl = self.vehicle_model, self.classifier
         for name, dev in (("vehicle_model.device", vm.device), ("classifier.device", cl.device)):
             if dev.split(".")[0].upper() not in VALID_DEVICES:
@@ -249,7 +254,18 @@ def load_pipeline_config(config_path: Path | str | None = None) -> PipelineConfi
         raise ValueError(f"Missing 'vehicle_model.xml' in {path}")
     if not isinstance(cl, dict) or not cl.get("xml"):
         raise ValueError(f"Missing 'classifier.xml' in {path}")
-    tr, tp, out = (raw.get(k) or {} for k in ("tracking", "temporal", "output"))
+    tr, tp, out, fl = (raw.get(k) or {} for k in ("tracking", "temporal", "output", "flash"))
+    flash_defaults = FlashConfig()
+    flash_kwargs = {}
+    for f in dataclasses.fields(FlashConfig):
+        if f.name in fl:
+            value = fl[f.name]
+            if f.name == "mode" and isinstance(value, bool):
+                value = "gate" if value else "off"  # YAML 1.1 reads a bare off/on as a boolean
+            flash_kwargs[f.name] = type(getattr(flash_defaults, f.name))(value)
+    unknown = set(fl) - {f.name for f in dataclasses.fields(FlashConfig)}
+    if unknown:
+        raise ValueError(f"Unknown flash option(s) in {path}: {sorted(unknown)}")
 
     cfg = PipelineConfig(
         vehicle_model=VehicleModelConfig(
@@ -284,6 +300,7 @@ def load_pipeline_config(config_path: Path | str | None = None) -> PipelineConfi
         output=OutputConfig(
             draw_fps=bool(out.get("draw_fps", True)), queue_size=int(out.get("queue_size", 4)),
         ),
+        flash=FlashConfig(**flash_kwargs),
         source_path=path,
     )
     cfg.validate()

@@ -1,0 +1,9 @@
+# Ground truth for evaluation/eval_clips.py: <clip file name>: <first frame with visible flashing lights | null>
+# null = no flashing emergency vehicle in the clip (no vehicle / lights off / distracting lights).
+# Fill in by hand for the real validation clips (AGENTS.md section 6); these entries are placeholders.
+no_emergency_vehicle.mp4: null
+ambulance_lights_off.mp4: null
+ambulance_flashing.mp4: 0
+several_vehicles.mp4: 0
+distant_vehicle.mp4: 0
+distracting_lights.mp4: null
