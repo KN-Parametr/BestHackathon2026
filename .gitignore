@@ -58,3 +58,5 @@ venv/
 # Downloaded weights and training artifacts
 /src/models/pretrained/
 /src/models/trained/
+/src/models/openvino/
+/src/results/optimization/

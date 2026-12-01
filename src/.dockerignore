@@ -4,3 +4,5 @@ __pycache__/
 dataset/processed/
 models/pretrained/
 models/trained/
+models/openvino/
+results/optimization/

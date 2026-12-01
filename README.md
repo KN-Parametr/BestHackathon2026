@@ -75,3 +75,38 @@ available `weights/last.pt` or pass its container path with `--checkpoint`.
 Resume restores the optimizer state and saved training schedule. Supported
 overrides are `--device`, `--batch`, `--imgsz`, `--workers`, `--patience`,
 and `--plots` / `--no-plots`.
+
+## Export and quantize models for OpenVINO
+
+Rebuild the trainer to install Intel NNCF, then select an experiment by its
+training run name. Option **a** processes all listed runs.
+
+```bash
+docker compose build trainer
+docker compose run --rm trainer python optimization/export_openvino.py
+docker compose run --rm trainer python optimization/quantize_model.py --calibration-images 500 --seed 42
+```
+
+For a host without NVIDIA container support, run the same scripts in the built
+trainer image without requesting a GPU. For example:
+
+```bash
+docker run --rm -it -v "$PWD/src:/app" "$(docker compose config --images)" python optimization/quantize_model.py
+```
+
+Exports use the run's `weights/best.pt` and default to static NCHW
+`[1, 3, 640, 640]`. Use `--imgsz` to change the square input size or
+`--batch` to change FP32/FP16 batching. INT8 uses batch 1 and a seeded sample
+of prepared EVdet training images. The sampled paths are saved in
+`calibration.json`. Export and runtime verification run on CPU.
+
+Each run has its own directory under
+`src/models/openvino/<architecture>/<precision>/<run>/`, with OpenVINO XML
+and BIN files, the Ultralytics metadata and model configuration, and labels
+for DL Streamer. Use a DL Streamer release with support for the selected YOLO
+architecture. Existing exports are skipped unless you pass `--overwrite`.
+
+JSON reports are stored in `src/results/optimization/`. Model size is XML
+plus BIN in decimal MB. Compression is the matching FP32 size divided by the
+variant size. When the matching FP32 export is missing, a temporary FP32
+baseline is measured from the same checkpoint and input shape.
