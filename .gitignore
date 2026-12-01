@@ -54,3 +54,7 @@ venv/
 # Downloaded datasets and temporary downloads
 /src/dataset/raw/
 /src/dataset/processed/
+
+# Downloaded weights and training artifacts
+/src/models/pretrained/
+/src/models/trained/

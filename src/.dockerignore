@@ -2,3 +2,5 @@ dataset/raw/
 __pycache__/
 **/__pycache__/
 dataset/processed/
+models/pretrained/
+models/trained/

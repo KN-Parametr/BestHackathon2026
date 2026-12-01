@@ -42,3 +42,36 @@ When duplicates occur in different splits, preparation keeps test first, then
 validation, then train. Existing split assignments and bounding-box coordinates
 are preserved. Images with missing labels or unmapped classes (such as IDK's
 `Siren_On`) are skipped. Explicitly empty label files are kept.
+
+## Download models and fine-tune YOLO
+
+From the repository root, use the trainer with access to an NVIDIA CUDA GPU:
+
+```bash
+docker compose run --build --rm trainer python scripts/download_models.py
+docker compose run --rm trainer python training/train_yolo.py
+```
+
+The downloader verifies the SHA-256 of the official YOLO11n/s and YOLO26n/s
+checkpoints and stores them in `src/models/pretrained/`. Training uses the
+four-class `src/dataset/processed/yolo/data.yaml`. Menu option **5** trains
+the four models sequentially with the same splits and settings.
+
+Defaults are in `src/training/config.yaml`. Override them with flags such as
+`--epochs 30 --batch 4 --device 0` or see `--help` for the full list.
+For a short GPU smoke test, choose a model after running:
+
+```bash
+docker compose run --rm trainer python training/train_yolo.py --smoke-test
+```
+
+Smoke tests run one epoch with up to 32 images per split from train and
+validation. Each run has its own directory under `src/models/trained/` with
+Ultralytics checkpoints, plots, `args.yaml`, `results.csv`, and a
+`training_summary.json` with elapsed time and final validation metrics.
+
+Choose **6** to resume an interrupted run in its original directory. Select an
+available `weights/last.pt` or pass its container path with `--checkpoint`.
+Resume restores the optimizer state and saved training schedule. Supported
+overrides are `--device`, `--batch`, `--imgsz`, `--workers`, `--patience`,
+and `--plots` / `--no-plots`.
