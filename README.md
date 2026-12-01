@@ -155,6 +155,48 @@ Resume restores the optimizer state and saved training schedule. Supported
 overrides are `--device`, `--batch`, `--imgsz`, `--workers`, `--patience`,
 and `--plots` / `--no-plots`.
 
+## Train and evaluate the YOLO + CNN cascade
+
+Prepare `cnn_binary` using the ROI instructions above. From the repository
+root, train the CNN on ROI crops:
+
+```bash
+docker compose run --rm trainer python training/train_cnn.py --epochs 15
+```
+
+To fine-tune ResNet-18 from torchvision's ImageNet weights on the same crops:
+
+```bash
+docker compose run --rm trainer python training/train_cnn.py --architecture resnet18 --epochs 15
+```
+
+ResNet-18 uses ImageNet normalization and saves to a separate
+`cnn-binary-resnet18-*` run directory. The evaluator reads the architecture
+from the checkpoint.
+
+The script selects the checkpoint with the highest emergency-class F1 on CNN
+validation. It prints the `best.pt` path and writes `history.json` in the same
+run directory. For a short check, use `--epochs 1 --limit-per-class 32`.
+The CNN uses aspect-preserving 128×128 input with padding by default.
+
+The comparison below selects the newest CNN run. The YOLO path shown is the
+existing binary YOLO11s experiment in this workspace.
+
+```bash
+CNN_RUN=$(ls -td src/models/trained/cnn-binary-* | head -n 1)
+docker compose run --rm trainer python evaluation/evaluate_yolo_cnn.py \
+  --yolo models/trained/yolo11s-q8rlrb9r/weights/best.pt \
+  --cnn "${CNN_RUN#src/}/best.pt"
+```
+
+Evaluation uses the binary YOLO test split by default and checks it against the
+source images used for CNN training and validation. YOLO proposes emergency
+detections and the CNN only filters these same candidates. With the default
+thresholds (`--yolo-conf 0.25 --cnn-conf 0.5 --iou 0.5`), the report compares
+emergency precision, recall, F1, false positives and misses at that operating
+point. Reports are saved under `src/results/yolo_cnn/`. Use `--limit 24` for
+a quick execution check.
+
 ## Export and quantize models for OpenVINO
 
 Rebuild the trainer to install Intel NNCF, then select an experiment by its

@@ -6,3 +6,4 @@ models/pretrained/
 models/trained/
 models/openvino/
 results/optimization/
+results/yolo_cnn/
