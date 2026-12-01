@@ -29,7 +29,9 @@ def load_gst() -> tuple[Any, Any]:
         import gi
 
         gi.require_version("Gst", "1.0")
-        from gi.repository import Gst
+        gi.require_version("GstApp", "1.0")
+        # GstApp must be imported, otherwise the appsink methods (try_pull_sample, is_eos) are missing in Python.
+        from gi.repository import Gst, GstApp  # noqa: F401
 
         from gstgva import VideoFrame
     except (ImportError, ValueError) as error:
