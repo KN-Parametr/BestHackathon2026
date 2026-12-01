@@ -53,3 +53,4 @@ venv/
 
 # Downloaded datasets and temporary downloads
 /src/dataset/raw/
+/src/dataset/processed/
