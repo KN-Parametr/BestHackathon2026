@@ -53,6 +53,18 @@ __pycache__/
 .venv/
 venv/
 
+# --- ML datasets, local models & video outputs ---
+data/
+outputs/
+runs/
+src/models/ov/
+*.mp4
+*.avi
+*.mkv
+*.pt
+*.onnx
+*.bin
+
 # Downloaded datasets and temporary downloads
 /src/dataset/raw/
 /src/dataset/processed/
