@@ -109,9 +109,12 @@ def build_strobe_gvapython_element(
     classifier_threshold: float = 0.50,
     classifier_ema_alpha: float = 0.45,
     classifier_positive_label: str = "emergency",
+    classifier_reclassify_interval: int = 3,
     classify_only: bool = False,
+    strobe_mode: str = "delta",
+    enable_white_flash: bool = False,
 ) -> str:
-    """Buduje element gvapython wywołujący StrobePipelineNode (weryfikacja klasyfikatora + HSV/FFT + NMS + JSON)."""
+    """Buduje element gvapython wywołujący StrobePipelineNode (weryfikacja klasyfikatora + Δ-power/HSV/FFT + NMS + JSON)."""
     module_path = (Path(__file__).resolve().parent / "strobe_node.py").resolve()
     kwargs_payload = {
         "config_path": str(config_path.expanduser().resolve()) if config_path else "",
@@ -122,7 +125,10 @@ def build_strobe_gvapython_element(
         "classifier_threshold": float(classifier_threshold),
         "classifier_ema_alpha": float(classifier_ema_alpha),
         "classifier_positive_label": str(classifier_positive_label),
+        "classifier_reclassify_interval": int(classifier_reclassify_interval),
         "classify_only": bool(classify_only),
+        "strobe_mode": str(strobe_mode),
+        "enable_white_flash": bool(enable_white_flash),
     }
     kwarg_json = json.dumps(kwargs_payload, separators=(",", ":"))
     kwarg_escaped = kwarg_json.replace('"', '\\"')
@@ -177,7 +183,10 @@ def build_pipeline(
             classifier_threshold=cfg.classifier.threshold,
             classifier_ema_alpha=cfg.classifier.track_ema_alpha,
             classifier_positive_label=cfg.classifier.positive_label,
+            classifier_reclassify_interval=cfg.classifier.reclassify_interval,
             classify_only=(stage == "classify"),
+            strobe_mode=cfg.strobe.mode,
+            enable_white_flash=cfg.strobe.enable_white_flash,
         )
         core = (
             f'filesrc location="{input_resolved}" ! '

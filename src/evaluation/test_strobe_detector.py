@@ -263,7 +263,7 @@ class TestStrobeDetector(unittest.TestCase):
 
             cfg.vehicle_model.xml = xml_path
             cfg.vehicle_model.labels = labels_path
-            cfg.classifier.enabled = False
+            self.assertFalse(cfg.classifier.enabled)
             pipe = build_pipeline(
                 cfg=cfg,
                 input_mp4=video_in,
@@ -272,13 +272,14 @@ class TestStrobeDetector(unittest.TestCase):
                 encoder_override=("openh264enc", "h264parse"),
             )
             self.assertIn("gvatrack tracking-type=zero-term-imageless", pipe)
+            self.assertNotIn("gvaclassify", pipe)
             self.assertIn("gvapython", pipe)
             self.assertIn("StrobePipelineNode", pipe)
             self.assertIn("gvafpscounter", pipe)
 
     def test_cascade_pipeline_builder_includes_gvaclassify(self) -> None:
         cfg = load_config(SRC_DIR / "configs" / "stage_strobe.yaml")
-        self.assertTrue(cfg.classifier.enabled)
+        cfg.classifier.enabled = True
         self.assertEqual(cfg.classifier.reclassify_interval, 3)
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -431,6 +432,149 @@ class TestStrobeDetector(unittest.TestCase):
         self.assertEqual(len(last_active), 2, f"Duplikat nie został usunięty przez NMS: {last_active}")
         kept_ids = {v.track_id for v in last_active}
         self.assertEqual(kept_ids, {1, 3})
+
+    def test_delta_mode_detects_dim_daytime_blue_without_halo(self) -> None:
+        """Słabszy niebieski kogut w pochmurny dzień (V=185 < 232, bez aureoli) -> wykryty przez Δ-power."""
+        fps = 30.0
+        detector = StrobeDetector(fps=fps, cfg=StrobeConfig(mode="delta"))
+        box = Box2D(80, 60, 240, 200)
+        obs = [VehicleObservation(track_id=41, label="emergency_vehicle", confidence=0.88, box=box)]
+
+        hits = 0
+        for i in range(36):
+            is_on = np.sin(2.0 * np.pi * 4.0 * (i / fps)) > 0.0
+            # Ciemniejszy niebieski (BGR=(185, 65, 30), V=185 — w trybie classic V<232 dawał 0.0!)
+            color = (185, 65, 30) if is_on else None
+            active = detector.update(_make_vehicle_frame(color, box=box), obs)
+            if active:
+                hits += 1
+        self.assertGreater(hits, 20, "Tryb delta nie wykrył słabszego dziennego niebieskiego koguta!")
+
+    def test_delta_mode_detects_pure_white_roof_strobe_without_halo(self) -> None:
+        """Czysto biały stroboskop na dachu (jak wczesne klatki straz1.mp4, brak aureoli) -> wykryty przez 2D FFT."""
+        fps = 30.0
+        detector = StrobeDetector(fps=fps, cfg=StrobeConfig(mode="delta", enable_white_flash=True))
+        box = Box2D(80, 60, 240, 200)
+        obs = [VehicleObservation(track_id=42, label="emergency_vehicle", confidence=0.86, box=box)]
+
+        hits = 0
+        for i in range(42):
+            is_on = np.sin(2.0 * np.pi * 5.0 * (i / fps)) > 0.0
+            frame = np.full((240, 320, 3), (70, 70, 70), dtype=np.uint8)
+            cv2.rectangle(frame, (box.x_min, box.y_min), (box.x_max, box.y_max), (45, 35, 95), -1)
+            if is_on:
+                # Czysta biała dioda na dachu (ZERO niebieskiej/czerwonej aureoli!)
+                cv2.rectangle(frame, (148, 66), (172, 80), (255, 255, 255), -1)
+            active = detector.update(frame, obs)
+            if active:
+                hits += 1
+        self.assertGreater(hits, 15, "Tryb delta nie wykrył czysto białego stroboskopu dachowego!")
+
+    def test_delta_mode_rejects_repeated_single_noisy_classifier_score(self) -> None:
+        """Regresja żółtej taksówki (test_traffic.mp4): 1 szumny strzał powielony x3 nie otwiera histerezy."""
+        fps = 30.0
+        cfg = StrobeConfig(
+            mode="delta",
+            require_classifier=True,
+            classifier_threshold=0.50,
+            classifier_reclassify_interval=3,
+            classifier_ema_alpha=0.45,
+        )
+        detector = StrobeDetector(fps=fps, cfg=cfg)
+        box = Box2D(80, 60, 240, 200)
+
+        # 3 klatki powielonej 1 szumnej oceny 0.52 (reclassify-interval=3), potem spadek do 0.35
+        scores = [0.52, 0.52, 0.52] + [0.35] * 27
+        for i, sc in enumerate(scores):
+            is_on = np.sin(2.0 * np.pi * 4.5 * (i / fps)) > 0.0
+            color = (15, 20, 255) if is_on else None
+            obs = [
+                VehicleObservation(
+                    track_id=43, label="emergency_vehicle", confidence=0.43, box=box, classifier_score=sc
+                )
+            ]
+            active = detector.update(_make_vehicle_frame(color, box=box), obs)
+            if i >= 3:
+                self.assertEqual(
+                    active,
+                    [],
+                    f"Jedna szumna klatka (0.52 x3) nie może utrzymywać alarmu przy CLS={sc} (klatka {i})!",
+                )
+
+    def test_track_bridge_survives_short_id_change_gap(self) -> None:
+        """1-2 klatki zaniku z zero-term-imageless i nowe track_id nie resetują bufora stroboskopu."""
+        fps = 30.0
+        detector = StrobeDetector(fps=fps, cfg=StrobeConfig(mode="delta", track_bridge_max_gap_frames=4))
+        box = Box2D(80, 60, 240, 200)
+
+        # 16 klatek na track_id=50 -> aktywacja
+        for i in range(16):
+            is_on = np.sin(2.0 * np.pi * 4.0 * (i / fps)) > 0.0
+            color = (255, 40, 10) if is_on else None
+            obs = [VehicleObservation(track_id=50, label="emergency_vehicle", confidence=0.90, box=box)]
+            detector.update(_make_vehicle_frame(color, box=box), obs)
+
+        # 2 klatki przerwy (brak detekcji z YOLO)
+        detector.update(_make_vehicle_frame(None, box=box), [])
+        detector.update(_make_vehicle_frame(None, box=box), [])
+
+        # Powrót pod NOWYM track_id=99 w lekko przesuniętej ramce -> musi natychmiast przejąć stan ACTIVE!
+        shifted = Box2D(84, 60, 244, 200)
+        obs_new = [VehicleObservation(track_id=99, label="emergency_vehicle", confidence=0.88, box=shifted)]
+        active = detector.update(_make_vehicle_frame((255, 40, 10), box=shifted), obs_new)
+        self.assertEqual(len(active), 1, "Mostek track_id nie przejął historii po 2-klatkowej przerwie!")
+        self.assertEqual(active[0].track_id, 99)
+
+    def test_shared_lightbar_nms_deduplicates_two_mega_boxes(self) -> None:
+        """Dwie mega-ramki o IoU < 0.45 wskazujące TEN SAM kogut (policja1.mp4) -> NMS zostawia 1 ramkę."""
+        fps = 30.0
+        detector = StrobeDetector(fps=fps, cfg=StrobeConfig(mode="delta"))
+        # Dwie szerokie ramki nachodzące na siebie w ~30% (IoU < 0.45), ale obie obejmują ten sam kogut w [135..175, 58..76]
+        box_left = Box2D(20, 50, 190, 190)
+        box_right = Box2D(120, 50, 290, 190)
+        obs = [
+            VehicleObservation(track_id=61, label="emergency_vehicle", confidence=0.90, box=box_left),
+            VehicleObservation(track_id=62, label="emergency_vehicle", confidence=0.60, box=box_right),
+        ]
+
+        last_active = []
+        for i in range(24):
+            is_on = np.sin(2.0 * np.pi * 4.0 * (i / fps)) > 0.0
+            frame = np.full((240, 320, 3), (40, 40, 40), dtype=np.uint8)
+            cv2.rectangle(frame, (125, 55), (185, 185), (180, 180, 180), -1)
+            if is_on:
+                cv2.rectangle(frame, (140, 58), (172, 74), (255, 40, 10), -1)
+            active = detector.update(frame, obs)
+            if active:
+                last_active = active
+
+        self.assertEqual(
+            len(last_active),
+            1,
+            f"Dwie mega-ramki dzielące ten sam lightbar nie zostały scalone: {last_active}",
+        )
+        self.assertEqual(last_active[0].track_id, 61)
+
+    def test_roof_only_ignores_middle_and_bottom_flashing_lights(self) -> None:
+        """Migające światła w środku (grill/drzwi) i na dole (lampy tylne/zderzak) muszą być ignorowane."""
+        fps = 30.0
+        box = Box2D(80, 60, 240, 200)  # wysokość=140 -> dach to y<=119, środek/dół to y>=125
+        for mode in ("delta", "classic"):
+            detector = StrobeDetector(fps=fps, cfg=StrobeConfig(mode=mode))
+            obs = [VehicleObservation(track_id=70, label="emergency_vehicle", confidence=0.92, box=box)]
+            for i in range(36):
+                is_on = np.sin(2.0 * np.pi * 4.0 * (i / fps)) > 0.0
+                frame = np.full((240, 320, 3), (70, 70, 70), dtype=np.uint8)
+                cv2.rectangle(frame, (box.x_min, box.y_min), (box.x_max, box.y_max), (190, 190, 190), -1)
+                if is_on:
+                    # Silny niebieski błysk w dolnej połowie (środek/dół pojazdu — poza strefą dachu!)
+                    cv2.rectangle(frame, (125, 132), (195, 182), (255, 40, 10), -1)
+                active = detector.update(frame, obs)
+                self.assertEqual(
+                    active,
+                    [],
+                    f"Tryb {mode} wykrył błysk w dolnej/środkowej części pojazdu zamiast tylko na dachu!",
+                )
 
 
 if __name__ == "__main__":

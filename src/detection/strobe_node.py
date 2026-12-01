@@ -41,6 +41,8 @@ def _build_strobe_config(
             min_strobe_hz=rt.min_strobe_hz,
             max_strobe_hz=rt.max_strobe_hz,
         ),
+        mode=str(rt.mode),
+        enable_white_flash=bool(rt.enable_white_flash),
         analyze_classes=tuple(rt.analyze_classes),
         emergency_classes=tuple(rt.emergency_classes),
         min_box_px=rt.min_box_px,
@@ -51,6 +53,7 @@ def _build_strobe_config(
         require_classifier=bool(clf.enabled),
         classifier_threshold=float(clf.threshold),
         classifier_ema_alpha=float(clf.track_ema_alpha),
+        classifier_reclassify_interval=int(clf.reclassify_interval),
         classify_only=bool(classify_only),
     )
 
@@ -230,7 +233,10 @@ class StrobePipelineNode:
         classifier_threshold: float | None = None,
         classifier_ema_alpha: float | None = None,
         classifier_positive_label: str | None = None,
+        classifier_reclassify_interval: int | None = None,
         classify_only: bool = False,
+        strobe_mode: str | None = None,
+        enable_white_flash: bool | None = None,
     ) -> None:
         rt_cfg = StrobeRuntimeConfig()
         clf_cfg = ClassifierModelConfig()
@@ -243,6 +249,10 @@ class StrobePipelineNode:
             rt_cfg.strict_spec = True
         if show_passive:
             rt_cfg.show_passive = True
+        if strobe_mode is not None:
+            rt_cfg.mode = str(strobe_mode).lower()
+        if enable_white_flash is not None:
+            rt_cfg.enable_white_flash = bool(enable_white_flash)
         if classifier_enabled is not None:
             clf_cfg.enabled = bool(classifier_enabled)
         if classifier_threshold is not None:
@@ -251,6 +261,8 @@ class StrobePipelineNode:
             clf_cfg.track_ema_alpha = float(classifier_ema_alpha)
         if classifier_positive_label is not None:
             clf_cfg.positive_label = str(classifier_positive_label)
+        if classifier_reclassify_interval is not None:
+            clf_cfg.reclassify_interval = int(classifier_reclassify_interval)
 
         self._rt_cfg = rt_cfg
         self._clf_cfg = clf_cfg

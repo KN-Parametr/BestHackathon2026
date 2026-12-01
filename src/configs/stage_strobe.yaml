@@ -1,8 +1,7 @@
-# Pełna kaskada 3-etapowa w Intel DL Streamer:
+# Główny potok Intel DL Streamer (bez ResNet-18):
 #   Etap 1: gvadetect  (YOLO11s binary FP16 -> kandydaci emergency_vehicle)
-#   Etap 2: gvatrack   (zero-term-imageless -> stabilne track_id)
-#         + gvaclassify (ResNet-18 FP16, reclassify-interval=3 -> weryfikacja ROI)
-#   Etap 3: gvapython  (StrobeDetector HSV+FFT + lightbar_box_2d + NMS + JSON + HUD)
+#   Etap 2: gvatrack   (zero-term-imageless -> track_id)
+#   Etap 3: gvapython  (Roof-Only StrobeDetector Δ-Power + lightbar_box_2d + NMS + JSON + HUD)
 
 stage: "strobe"
 
@@ -10,7 +9,7 @@ vehicle_model:
   xml: "/app/models/openvino/yolo11s-binary-best/FP16/yolo11s-binary-best.xml"
   labels: "/app/models/openvino/yolo11s-binary-best/FP16/labels.txt"
   device: "CPU"                # na sprzęcie Intela zmień na: "GPU" lub "AUTO"
-  threshold: 0.30
+  threshold: 0.35
   nireq: 4
   inference_interval: 1        # przy zmianie na 2 ustaw tracking_type: "short-term-imageless"
   pre_process_backend: null
@@ -19,19 +18,21 @@ tracker:
   tracking_type: "zero-term-imageless"
 
 classifier:
-  enabled: true
+  enabled: false               # wyłączony w głównym potoku (można włączyć z CLI przez --classifier resnet18)
   xml: "/app/models/openvino/resnet18-verifier/FP16/model.xml"
   model_proc: "/app/models/openvino/resnet18-verifier/FP16/model-proc.json"
-  device: "CPU"                # na sprzęcie Intela: "NPU", "GPU" lub "CPU"
+  device: "CPU"
   object_class: "emergency_vehicle"
   nireq: 4
-  reclassify_interval: 3       # klasyfikuje każdy track_id co 3 klatki (wysoki FPS)
+  reclassify_interval: 3
   threshold: 0.50
   positive_label: "emergency"
-  track_ema_alpha: 0.45        # wygładzanie per track_id (brak migotania na zakrętach)
+  track_ema_alpha: 0.45
   pre_process_backend: null
 
 strobe:
+  mode: "delta"                # 'delta' (2D stały punkt Δ-power Blue/Red, bez aureoli) lub 'classic' (4 strefy HSV)
+  enable_white_flash: false    # opcjonalny 3. kanał czysto białego błysku (wyłączony domyślnie — ogranicza FP w słońcu)
   analyze_classes: ["emergency_vehicle"]
   emergency_classes: ["emergency_vehicle"]
   min_box_px: 18

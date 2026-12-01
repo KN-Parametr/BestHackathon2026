@@ -77,6 +77,22 @@ def parse_args() -> argparse.Namespace:
         help="Ścieżka do pliku metadanych JSON per klatka (.jsonl zalecane lub .json)",
     )
     parser.add_argument(
+        "--strobe-mode",
+        choices=["delta", "classic"],
+        default=None,
+        help="Algorytm detekcji świateł: 'delta' (2D Δ-power Blue/Red/White) lub 'classic' (4 strefy HSV)",
+    )
+    parser.add_argument(
+        "--white-flash",
+        action="store_true",
+        help="Włącza eksperymentalny 3. kanał czysto białych błysków w trybie strobe 'delta'",
+    )
+    parser.add_argument(
+        "--no-white-flash",
+        action="store_true",
+        help="Wyłącza 3. kanał czysto białych błysków w trybie strobe 'delta' (domyślnie wyłączony)",
+    )
+    parser.add_argument(
         "--strict-json",
         action="store_true",
         help="Zapisuj w JSON wyłącznie ścisłe pola specyfikacji (confidence, box_2d, lightbar_box_2d)",
@@ -141,6 +157,12 @@ def resolve_config(args: argparse.Namespace) -> PipelineConfig:
         cfg.classifier.threshold = args.classifier_threshold
     if args.reclassify_interval is not None:
         cfg.classifier.reclassify_interval = args.reclassify_interval
+    if args.strobe_mode is not None:
+        cfg.strobe.mode = args.strobe_mode
+    if args.white_flash:
+        cfg.strobe.enable_white_flash = True
+    if args.no_white_flash:
+        cfg.strobe.enable_white_flash = False
     if args.strict_json:
         cfg.strobe.strict_spec = True
     if args.show_passive:
