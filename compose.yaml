@@ -1,0 +1,6 @@
+services:
+  trainer:
+    build:
+      context: ./src
+    volumes:
+      - ./src:/app
