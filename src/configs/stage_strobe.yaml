@@ -1,0 +1,46 @@
+# Pełna kaskada 3-etapowa w Intel DL Streamer:
+#   Etap 1: gvadetect  (YOLO11s binary FP16 -> kandydaci emergency_vehicle)
+#   Etap 2: gvatrack   (zero-term-imageless -> stabilne track_id)
+#         + gvaclassify (ResNet-18 FP16, reclassify-interval=3 -> weryfikacja ROI)
+#   Etap 3: gvapython  (StrobeDetector HSV+FFT + lightbar_box_2d + NMS + JSON + HUD)
+
+stage: "strobe"
+
+vehicle_model:
+  xml: "/app/models/openvino/yolo11s-binary-best/FP16/yolo11s-binary-best.xml"
+  labels: "/app/models/openvino/yolo11s-binary-best/FP16/labels.txt"
+  device: "CPU"                # na sprzęcie Intela zmień na: "GPU" lub "AUTO"
+  threshold: 0.30
+  nireq: 4
+  inference_interval: 1        # przy zmianie na 2 ustaw tracking_type: "short-term-imageless"
+  pre_process_backend: null
+
+tracker:
+  tracking_type: "zero-term-imageless"
+
+classifier:
+  enabled: true
+  xml: "/app/models/openvino/resnet18-verifier/FP16/model.xml"
+  model_proc: "/app/models/openvino/resnet18-verifier/FP16/model-proc.json"
+  device: "CPU"                # na sprzęcie Intela: "NPU", "GPU" lub "CPU"
+  object_class: "emergency_vehicle"
+  nireq: 4
+  reclassify_interval: 3       # klasyfikuje każdy track_id co 3 klatki (wysoki FPS)
+  threshold: 0.50
+  positive_label: "emergency"
+  track_ema_alpha: 0.45        # wygładzanie per track_id (brak migotania na zakrętach)
+  pre_process_backend: null
+
+strobe:
+  analyze_classes: ["emergency_vehicle"]
+  emergency_classes: ["emergency_vehicle"]
+  min_box_px: 18
+  window_seconds: 1.0
+  hold_seconds: 0.75
+  min_strobe_hz: 2.2
+  max_strobe_hz: 12.0
+  fast_p2p_thresh: 0.30
+  fft_band_rms_thresh: 0.10
+  fft_band_ratio_thresh: 0.50
+  strict_spec: false
+  show_passive: false

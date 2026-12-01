@@ -1,9 +1,9 @@
-# Konfiguracja Etapu A z wytrenowanym lokalnym modelem kolegi (yolo11n-best, 4 klasy)
+# Konfiguracja Etapu A z wytrenowanym lokalnym modelem kolegi (yolo11s-binary-best, 2 klasy)
 # Tryb lokalny na CPU (np. do testów na obecnym laptopie).
 
 vehicle_model:
-  xml: "/app/models/openvino/yolo11n-best/FP16/yolo11n-best.xml"
-  labels: "/app/models/openvino/yolo11n-best/FP16/labels.txt"
+  xml: "/app/models/openvino/yolo11s-binary-best/FP16/yolo11s-binary-best.xml"
+  labels: "/app/models/openvino/yolo11s-binary-best/FP16/labels.txt"
   device: "CPU"                # CPU | GPU | NPU | AUTO
   threshold: 0.35
   nireq: 4
