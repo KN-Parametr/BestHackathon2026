@@ -6,6 +6,7 @@ scikit-learn
 
 # Model export
 openvino
+nncf>=2.14.0
 
 # Data processing
 numpy

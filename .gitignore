@@ -50,3 +50,13 @@ __pycache__/
 *.pyc
 .venv/
 venv/
+
+# Downloaded datasets and temporary downloads
+/src/dataset/raw/
+/src/dataset/processed/
+
+# Downloaded weights and training artifacts
+/src/models/pretrained/
+/src/models/trained/
+/src/models/openvino/
+/src/results/optimization/
