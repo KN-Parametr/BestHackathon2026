@@ -37,7 +37,12 @@ def export_yolo11_for_dlstreamer(
     labels_path = output_dir / f"{weights_resolved.stem}_labels.txt"
     labels_path.write_text("\n".join(class_names) + "\n", encoding="utf-8")
 
-    export_kwargs: dict = {"format": "openvino", "imgsz": imgsz, "dynamic": True}
+    export_kwargs: dict = {
+        "format": "openvino",
+        "imgsz": imgsz,
+        "dynamic": False,
+        "nms": False,
+    }
     if int8:
         if calib_data is None:
             raise ValueError("Kwantyzacja INT8 wymaga podania --data <sciezka_do_dataset.yaml>.")
@@ -52,7 +57,8 @@ def export_yolo11_for_dlstreamer(
     # Wstrzyknięcie rt_info wymaganego przez wtyczkę gvadetect w Intel DL Streamerze
     core = ov.Core()
     ov_model = core.read_model(str(raw_xml))
-    ov_model.set_rt_info("yolo_v11", ["model_info", "model_type"])
+    if not ov_model.has_rt_info(["model_info", "model_type"]):
+        ov_model.set_rt_info("yolo_v11", ["model_info", "model_type"])
     ov_model.set_rt_info(" ".join(class_names), ["model_info", "labels"])
 
     if int8:

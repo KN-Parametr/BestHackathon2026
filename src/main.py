@@ -19,7 +19,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--config",
         type=Path,
-        default=Path("/app/configs/stage_a_placeholder.yaml"),
+        default=Path("/app/configs/stage_a_trained.yaml"),
         help="Ścieżka do pliku konfiguracyjnego YAML",
     )
     parser.add_argument("--model", type=Path, default=None, help="Nadpisz ścieżkę do lokalnego .xml")
