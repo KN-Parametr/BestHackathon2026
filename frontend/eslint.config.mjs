@@ -7,13 +7,7 @@ import eslintPluginReactRefresh from 'eslint-plugin-react-refresh'
 
 export default defineConfig(
   {
-    ignores: [
-      '**/node_modules',
-      '**/dist',
-      '**/out',
-      'src/renderer/src/components/ui',
-      'src/renderer/src/hooks/use-mobile.ts'
-    ]
+    ignores: ['**/node_modules', '**/dist', '**/out', 'src/renderer/src/components/ui']
   },
   tseslint.configs.recommended,
   eslintPluginReact.configs.flat.recommended,

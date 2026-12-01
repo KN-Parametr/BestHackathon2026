@@ -1,6 +1,6 @@
 import { Moon, Sun } from 'lucide-react'
 import { Switch } from '@renderer/components/ui/switch'
-import { useTheme } from '@renderer/hooks/use-theme'
+import { useTheme } from '@renderer/hooks/useTheme'
 
 export function ThemeSwitch(): React.JSX.Element {
   const { theme, setTheme } = useTheme()

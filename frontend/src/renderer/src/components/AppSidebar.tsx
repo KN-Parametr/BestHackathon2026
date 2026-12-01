@@ -1,5 +1,5 @@
 import { Film } from 'lucide-react'
-import { ThemeSwitch } from '@renderer/components/theme-switch'
+import { ThemeSwitch } from '@renderer/components/ThemeSwitch'
 import { Badge } from '@renderer/components/ui/badge'
 import { Button } from '@renderer/components/ui/button'
 import {

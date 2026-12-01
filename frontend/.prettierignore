@@ -5,4 +5,3 @@ LICENSE.md
 tsconfig.json
 tsconfig.*.json
 src/renderer/src/components/ui
-src/renderer/src/hooks/use-mobile.ts
