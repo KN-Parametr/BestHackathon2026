@@ -87,6 +87,41 @@ docker compose run --rm trainer python training/train_yolo.py --data dataset/pro
 Add `--smoke-test` and omit `--epochs 50` for a one-epoch check. The legacy
 `dataset/processed/yolo/data.yaml` remains the default for existing workflows.
 
+## Prepare CNN ROI datasets
+
+Run from the repository root after preparing a four-class YOLO dataset:
+
+```bash
+docker compose run --rm trainer python dataset/prepare_cnn_dataset.py --seed 42 --min-size 16 --undersample
+```
+
+By default the script reads `dataset/processed/yolo/data.yaml`. To use the
+alternative four-class dataset and generate only the binary crops, run:
+
+```bash
+docker compose run --rm trainer python dataset/prepare_cnn_dataset.py --data dataset/processed/multiclass/data.yaml --variant binary --undersample
+```
+
+Both variants use four-class source labels so the binary training set can
+include ambulances, police vehicles and fire trucks. Outputs are
+`src/dataset/processed/cnn_multiclass/` and `src/dataset/processed/cnn_binary/`.
+Each contains `train/`, `val/`, and `test/` class folders, plus `stats.json`
+and a `preview.png` contact sheet. Crops are saved as PNG at their original
+pixel dimensions. `--margin` expands the crop by the given pixels on each side.
+
+`--undersample` balances training crops only and distributes binary emergency
+crops across the three subtypes as evenly as availability allows. Existing
+split assignments are preserved. Identical images and cross-split duplicate
+crops are resolved in test, validation, then train order. Use `--output PATH`
+to generate a new dataset without replacing an existing one.
+
+The ROI helpers in `src/detection/roi.py` convert normalized YOLO coordinates
+and return NumPy views clipped to the image. Run their unit tests with:
+
+```bash
+docker compose run --rm trainer python -m pytest detection/test_roi.py
+```
+
 ## Download models and fine-tune YOLO
 
 From the repository root, use the trainer with access to an NVIDIA CUDA GPU:
