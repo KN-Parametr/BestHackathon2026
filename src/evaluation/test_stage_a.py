@@ -32,6 +32,16 @@ class TestStageAPipeline(unittest.TestCase):
         self.assertEqual(cfg.vehicle_model.nireq, 4)
         self.assertEqual(cfg.vehicle_model.xml.name, "yolo11s.xml")
 
+    def test_load_trained_and_prod_yaml(self) -> None:
+        trained_cfg = load_config(SRC_DIR / "configs" / "stage_a_trained.yaml")
+        self.assertEqual(trained_cfg.vehicle_model.device, "CPU")
+        self.assertEqual(trained_cfg.vehicle_model.xml.name, "yolo11n-best.xml")
+        self.assertIsNotNone(trained_cfg.vehicle_model.labels)
+
+        prod_cfg = load_config(SRC_DIR / "configs" / "prod_intel.yaml")
+        self.assertEqual(prod_cfg.vehicle_model.device, "GPU")
+        self.assertEqual(prod_cfg.vehicle_model.xml.name, "yolo11n-best.xml")
+
     def test_validate_local_rejects_missing_bin(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             xml_only = Path(tmp) / "only_xml.xml"

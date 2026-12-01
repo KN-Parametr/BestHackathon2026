@@ -1,11 +1,11 @@
-# Konfiguracja produkcyjna Etapu A (po otrzymaniu wytrenowanego modelu vehicles.pt od kolegi)
-# 100% lokalna inferencja OpenVINO IR na platformie Intela (CPU / iGPU / NPU).
+# Konfiguracja produkcyjna Etapu A na platformę Intela (CPU / iGPU / NPU)
+# 100% lokalna inferencja OpenVINO IR na wytrenowanym modelu kolegi (yolo11n-best).
 
 vehicle_model:
-  xml: "/app/models/ov/vehicles_fp16.xml"
-  labels: "/app/models/ov/vehicles_labels.txt"
+  xml: "/app/models/openvino/yolo11n-best/FP16/yolo11n-best.xml"
+  labels: "/app/models/openvino/yolo11n-best/FP16/labels.txt"
   device: "GPU"                # na platformie Intela: GPU (iGPU) lub AUTO
   threshold: 0.35
   nireq: 4
   inference_interval: 1
-  pre_process_backend: null    # opcjonalnie "va-surface-sharing" na iGPU z VA-API
+  pre_process_backend: null    # automatycznie: va-surface-sharing dla GPU
