@@ -231,3 +231,53 @@ JSON reports are stored in `src/results/optimization/`. Model size is XML
 plus BIN in decimal MB. Compression is the matching FP32 size divided by the
 variant size. When the matching FP32 export is missing, a temporary FP32
 baseline is measured from the same checkpoint and input shape.
+
+## YOLO class memory on video
+
+The `yolo_polishing` module runs the binary YOLO detector in Intel DL Streamer.
+It can save an annotated MP4 or show a local GStreamer window with `--display`.
+Use a YOLO IR whose labels are `other_vehicle` and `emergency_vehicle`.
+
+From the repository root, set `MODEL_DIR` to the directory containing the
+detector's XML and BIN and run the same clip twice:
+
+```bash
+MODEL_DIR=/tmp/local-ai-stream-test.KNOJqH/dls-models/yolo11s
+mkdir -p outputs
+RUN=$(mktemp -d "$PWD/outputs/yolo-polishing.XXXXXX")
+docker run --rm --entrypoint bash -e PYTHONPATH=/app:/opt/intel/dlstreamer/python \
+  -v "$PWD/src:/app:ro" -v "$PWD/data:/data:ro" -v "$MODEL_DIR:/model:ro" \
+  -v "$RUN:/outputs" -w /app intel/dlstreamer:latest -ec '
+    if test -f /opt/intel/dlstreamer/scripts/setup_dls_env.sh; then
+      source /opt/intel/dlstreamer/scripts/setup_dls_env.sh
+    fi
+    args=(--input /data/ambulance_clips/poznan.mp4 --model /model/yolo11s.xml
+          --threshold 0.25 --display-threshold 0.50)
+    python3 -m yolo_polishing.run_video "${args[@]}" --output /outputs/yolo.mp4
+    python3 -m yolo_polishing.run_video "${args[@]}" --class-memory \
+      --hold-box-seconds 0.20 --output /outputs/yolo-memory.mp4
+  '
+```
+
+Open the films in `$RUN`. Replace the model path if the temporary export is
+no longer available.
+
+- `--threshold` controls which detections enter the pipeline.
+  `--display-threshold` controls which boxes are drawn.
+- `--class-memory-seconds` (1.0) determines when the current class is established.
+  A competing class must persist for `--switch-seconds` (0.25) before then,
+  and for `--locked-switch-seconds` (0.75) once established.
+- `--switch-confidence` (0.80) and `--override-seconds` (0.20) let sustained
+  high-confidence observations change the class faster when the regular rules apply.
+- `--emergency-release-seconds` (3.0) requires uninterrupted ordinary
+  detections for that duration before clearing an emergency label on the same
+  track. High-confidence ordinary detections also wait the full duration.
+  Set it to zero to use the regular switching rules in both directions.
+- `--track-timeout` (0.50) keeps the class available through a short detection gap.
+  Optional `--hold-box-seconds` draws the last known box during the gap and
+  marks it as held. It defaults to zero.
+- `--match-iou` (0.30) controls spatial association. A large displacement or
+  occlusion can cause a vehicle to receive a new ID.
+
+Percentages next to boxes are the latest YOLO detection scores. The class
+shown with memory can differ from the latest raw class.
