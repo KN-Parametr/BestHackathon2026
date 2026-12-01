@@ -1,0 +1,24 @@
+# Machine learning
+torch
+torchvision
+ultralytics
+scikit-learn
+
+# Model export
+openvino
+
+# Data processing
+numpy
+pandas
+PyYAML
+tqdm
+
+# Computer vision
+opencv-python
+Pillow
+
+# Visualization
+matplotlib
+
+# Testing
+pytest
