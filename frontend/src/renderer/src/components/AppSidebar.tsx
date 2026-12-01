@@ -1,4 +1,4 @@
-import { Film } from 'lucide-react'
+import { Film, Loader2, Play, Square } from 'lucide-react'
 import { ThemeSwitch } from '@renderer/components/ThemeSwitch'
 import { Badge } from '@renderer/components/ui/badge'
 import { Button } from '@renderer/components/ui/button'
@@ -12,6 +12,7 @@ import {
   SidebarHeader
 } from '@renderer/components/ui/sidebar'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
+import type { DetectionState } from '@renderer/hooks/useDetection'
 import type { PickedVideo } from '../../../shared/api'
 import type { FrameResult } from '../../../shared/contract'
 
@@ -19,14 +20,30 @@ interface AppSidebarProps {
   video: PickedVideo | null
   result: FrameResult
   fps: number | null
+  state: DetectionState
+  error: string | null
   onPickVideo: () => void
+  onStart: () => void
+  onStop: () => void
+}
+
+const BACKEND_LABEL: Record<DetectionState, string> = {
+  idle: 'Not connected',
+  connecting: 'Connecting',
+  live: 'Live',
+  ended: 'Ended',
+  error: 'Error'
 }
 
 export function AppSidebar({
   video,
   result,
   fps,
-  onPickVideo
+  state,
+  error,
+  onPickVideo,
+  onStart,
+  onStop
 }: AppSidebarProps): React.JSX.Element {
   const fileName = video?.path.split(/[\\/]/).pop()
 
@@ -56,6 +73,23 @@ export function AppSidebar({
             ) : (
               <p className="text-muted-foreground text-sm">No video selected</p>
             )}
+            {state === 'live' ? (
+              <Button variant="destructive" onClick={onStop}>
+                <Square />
+                Stop analysis
+              </Button>
+            ) : state === 'connecting' ? (
+              <Button variant="destructive" onClick={onStop}>
+                <Loader2 className="animate-spin" />
+                Connecting…
+              </Button>
+            ) : (
+              <Button disabled={!video} onClick={onStart}>
+                <Play />
+                Start analysis
+              </Button>
+            )}
+            {error && <p className="text-destructive/80 text-sm">{error}</p>}
           </SidebarGroupContent>
         </SidebarGroup>
 
@@ -84,7 +118,9 @@ export function AppSidebar({
         <div className="flex flex-col gap-3 px-2">
           <div className="flex items-center justify-between text-sm">
             <span>Backend</span>
-            <Badge variant="secondary">Not connected</Badge>
+            <Badge variant={state === 'error' ? 'destructive' : 'secondary'}>
+              {BACKEND_LABEL[state]}
+            </Badge>
           </div>
           <div className="flex items-center justify-between text-sm">
             <span>Theme</span>
