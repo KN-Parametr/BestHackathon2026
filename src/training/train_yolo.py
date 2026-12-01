@@ -26,6 +26,11 @@ DATA = SRC / "dataset" / "processed" / "yolo" / "data.yaml"
 CONFIG = SRC / "training" / "config.yaml"
 TRAINED = SRC / "models" / "trained"
 CLASSES = {0: "ambulance", 1: "police", 2: "fire_truck", 3: "other_vehicle"}
+SUPPORTED_CLASS_ORDERS = (
+    tuple(CLASSES.values()),
+    ("other_vehicle", "ambulance", "police", "fire_truck"),
+    ("other_vehicle", "emergency_vehicle"),
+)
 PARAMETERS = {
     "epochs": int, "imgsz": int, "batch": int, "device": int, "workers": int,
     "patience": int, "optimizer": str, "amp": bool, "seed": int, "plots": bool,
@@ -84,10 +89,13 @@ def dataset_config(path):
         names = dict(enumerate(names))
     if isinstance(names, dict):
         names = {str(key): value for key, value in names.items()}
-    if names != {str(key): value for key, value in CLASSES.items()}:
-        raise ValueError(f"Unexpected class IDs or names in {path}. Expected {CLASSES}.")
-    if metadata.get("nc", len(CLASSES)) != len(CLASSES):
-        raise ValueError(f"Expected four classes in {path}.")
+    if not isinstance(names, dict) or not any(
+        names == {str(index): name for index, name in enumerate(order)}
+        for order in SUPPORTED_CLASS_ORDERS
+    ):
+        raise ValueError(f"Unexpected class IDs or names in {path}. Supported orders: {SUPPORTED_CLASS_ORDERS}.")
+    if metadata.get("nc", len(names)) != len(names):
+        raise ValueError(f"Class count does not match the names in {path}.")
     root = Path(metadata.get("path") or path.parent)
     if not root.is_absolute():
         raise ValueError("The optional dataset 'path' must be absolute.")
@@ -101,11 +109,11 @@ def dataset_config(path):
         if not images:
             raise ValueError(f"No images in the '{split}' split: {folder}")
         splits[split] = images
-    return splits
+    return splits, {int(key): name for key, name in names.items()}
 
 
-def smoke_dataset(run, splits, seed):
-    config = {"names": CLASSES}
+def smoke_dataset(run, splits, seed, names):
+    config = {"names": names}
     generator = random.Random(seed)
     for split, images in splits.items():
         sampled = sorted(generator.sample(images, min(32, len(images))))
@@ -204,7 +212,7 @@ def run_attempt(model, run, options, source, version):
     print(f"Finished in {state['training_seconds']:.1f} seconds. Summary: {summary}")
 
 
-def train_new(name, data, splits, config, smoke_test):
+def train_new(name, data, splits, config, smoke_test, names):
     from ultralytics import YOLO
 
     weights = model_path(name)
@@ -214,7 +222,7 @@ def train_new(name, data, splits, config, smoke_test):
     TRAINED.mkdir(parents=True, exist_ok=True)
     prefix = f"{name.lower()}{'-smoke' if smoke_test else ''}-"
     run = Path(mkdtemp(prefix=prefix, dir=TRAINED))
-    actual_data = smoke_dataset(run, splits, config["seed"]) if smoke_test else data
+    actual_data = smoke_dataset(run, splits, config["seed"], names) if smoke_test else data
     options = {
         **config, "data": str(actual_data), "project": str(run.parent), "name": run.name,
         "exist_ok": True, "deterministic": True, "val": True, "save": True,
@@ -287,13 +295,13 @@ def main():
     if args.checkpoint:
         raise ValueError("--checkpoint applies only to menu option 6.")
     data = (args.data or DATA).resolve()
-    splits = dataset_config(data)
+    splits, names = dataset_config(data)
     config = training_config(args)
     require_gpu(config["device"])
     status = 0
     for model in MODELS if choice == "5" else (choices[choice],):
         try:
-            train_new(model, data, splits, config, args.smoke_test)
+            train_new(model, data, splits, config, args.smoke_test, names)
         except Exception as error:
             print(f"{model}: training failed: {error}", file=sys.stderr)
             status = 1

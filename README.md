@@ -2,16 +2,21 @@
 
 ## Download datasets
 
-Run from the repository root to open the download menu in the training container.
+Run these commands from the repository root, next to `compose.yaml`.
+
+1. Create a local file named `.env` with `cp -n .env.example .env`.
+2. Open `.env` and paste your private Roboflow API key immediately after
+   `ROBOFLOW_API_KEY=`. The repository ignores `.env`.
+3. Run the downloader and choose **2** for the three Roboflow versions.
 
 ```bash
-docker compose run --build --rm -e ROBOFLOW_API_KEY trainer python dataset/download_dataset.py
+docker compose run --build --rm --env-from-file .env trainer python dataset/download_dataset.py
 ```
 
-Choose **1** for EVdet, **2** for all three datasets, or **0** to exit.
-Export `ROBOFLOW_API_KEY` in your shell before downloading new Roboflow datasets.
-EVdet is public and uses Git LFS. Roboflow versions are downloaded as YOLOv8
-exports and kept as published, including any transformations applied upstream.
+Choose **1** to download EVdet through Git LFS or **0** to exit. To download
+both EVdet and the Roboflow datasets, run the menu twice. EVdet can be downloaded
+without a key by omitting `--env-from-file .env`. Roboflow exports YOLOv8 labels
+for Shikha v2, IDK v12, and Detection Cars v4.
 
 Completed datasets are saved under `src/dataset/raw/` on the host. Rerunning the
 script verifies the local files and skips intact downloads. Interrupted downloads
@@ -42,6 +47,45 @@ When duplicates occur in different splits, preparation keeps test first, then
 validation, then train. Existing split assignments and bounding-box coordinates
 are preserved. Images with missing labels or unmapped classes (such as IDK's
 `Siren_On`) are skipped. Explicitly empty label files are kept.
+
+## Prepare and train the balanced variants
+
+Prepare either variant after downloading EVdet and any desired Roboflow sources.
+
+```bash
+docker compose run --rm trainer python dataset/prepare_multiclass_dataset.py --seed 42
+docker compose run --rm trainer python dataset/prepare_binary_dataset.py --seed 42
+```
+
+Multiclass uses IDs `0=other_vehicle`, `1=ambulance`, `2=police`, and
+`3=fire_truck`. Binary maps all three emergency classes to
+`1=emergency_vehicle`, with `0=other_vehicle`. The scripts report annotation
+counts and select whole training images to maximize the balanced class counts.
+The final counts may differ when several classes share one image.
+Existing validation and test splits are kept
+after deduplication. If a split is missing, its images are held out from train.
+Exact pixel duplicates and Roboflow variants with the same original filename
+within one source are reduced to one image, prioritizing test and validation.
+
+Roboflow images without an explicit ordinary-vehicle box are excluded by
+default. Detection Cars v4 labels only emergency vehicles, so its images require
+`--allow-partial-labels` and are eligible for training only. This flag can
+increase coverage of rare emergency classes, but ordinary vehicles in these
+images may still be unlabeled. Even where an ordinary-vehicle box is present,
+the source may have missed other vehicles. EVdet remains the primary source
+for ordinary vehicles. Original files and existing outputs are preserved.
+Use `--output PATH` to prepare a new revision.
+
+After downloading the pretrained weights as below, run the corresponding YOLO
+training command and choose a model:
+
+```bash
+docker compose run --rm trainer python training/train_yolo.py --data dataset/processed/multiclass/data.yaml --epochs 50
+docker compose run --rm trainer python training/train_yolo.py --data dataset/processed/binary/data.yaml --epochs 50
+```
+
+Add `--smoke-test` and omit `--epochs 50` for a one-epoch check. The legacy
+`dataset/processed/yolo/data.yaml` remains the default for existing workflows.
 
 ## Download models and fine-tune YOLO
 
