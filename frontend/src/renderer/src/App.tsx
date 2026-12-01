@@ -1,8 +1,7 @@
 import { useState } from 'react'
 import { AppSidebar } from '@renderer/components/app-sidebar'
 import { VideoPanels } from '@renderer/components/video-panels'
-import { Separator } from '@renderer/components/ui/separator'
-import { SidebarInset, SidebarProvider, SidebarTrigger } from '@renderer/components/ui/sidebar'
+import { SidebarInset, SidebarProvider } from '@renderer/components/ui/sidebar'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import type { PickedVideo } from '../../shared/api'
 import { EMPTY_RESULT, type FrameResult } from '../../shared/contract'
@@ -20,15 +19,10 @@ function App(): React.JSX.Element {
 
   return (
     <TooltipProvider>
-      <SidebarProvider>
+      <SidebarProvider className="h-svh min-h-0 overflow-hidden">
         <AppSidebar video={video} result={result} fps={fps} onPickVideo={pickVideo} />
-        <SidebarInset>
-          <header className="flex h-12 items-center gap-2 border-b px-4">
-            <SidebarTrigger />
-            <Separator orientation="vertical" className="h-4" />
-            <span className="text-sm font-medium">Live view</span>
-          </header>
-          <div className="p-4">
+        <SidebarInset className="min-h-0 overflow-hidden">
+          <div className="flex h-full min-h-0 flex-col p-4">
             <VideoPanels video={video} />
           </div>
         </SidebarInset>

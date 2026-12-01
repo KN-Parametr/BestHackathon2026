@@ -19,9 +19,11 @@ function createWindow(): BrowserWindow {
   const mainWindow = new BrowserWindow({
     width: 1280,
     height: 800,
+    minWidth: 640,
+    minHeight: 480,
     show: false,
     autoHideMenuBar: true,
-    backgroundColor: '#0a0a0a',
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#000000' : '#f5f5f7',
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
       contextIsolation: true,
@@ -47,7 +49,6 @@ function createWindow(): BrowserWindow {
 
 app.whenReady().then(() => {
   electronApp.setAppUserModelId('com.besthackathon.emergencyvehicle')
-  nativeTheme.themeSource = 'dark'
 
   protocol.handle(MEDIA_SCHEME, (request) => {
     const id = new URL(request.url).pathname.slice(1)

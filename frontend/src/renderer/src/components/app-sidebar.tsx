@@ -1,4 +1,5 @@
 import { Film } from 'lucide-react'
+import { ThemeSwitch } from '@renderer/components/theme-switch'
 import { Badge } from '@renderer/components/ui/badge'
 import { Button } from '@renderer/components/ui/button'
 import {
@@ -30,12 +31,14 @@ export function AppSidebar({
   const fileName = video?.path.split(/[\\/]/).pop()
 
   return (
-    <Sidebar>
+    <Sidebar collapsible="none" className="h-full w-64 border-r">
       <SidebarHeader>
-        <h1 className="px-2 py-1 text-base font-semibold">Emergency Vehicle Detection</h1>
+        <h1 className="px-2 py-1 text-lg font-semibold tracking-tight">
+          Emergency Vehicle Detection
+        </h1>
       </SidebarHeader>
 
-      <SidebarContent>
+      <SidebarContent className="overflow-hidden">
         <SidebarGroup>
           <SidebarGroupLabel>Video</SidebarGroupLabel>
           <SidebarGroupContent className="flex flex-col gap-2 px-2">
@@ -78,9 +81,15 @@ export function AppSidebar({
       </SidebarContent>
 
       <SidebarFooter>
-        <div className="flex items-center justify-between px-2 text-sm">
-          <span>Backend</span>
-          <Badge variant="secondary">Not connected</Badge>
+        <div className="flex flex-col gap-3 px-2">
+          <div className="flex items-center justify-between text-sm">
+            <span>Backend</span>
+            <Badge variant="secondary">Not connected</Badge>
+          </div>
+          <div className="flex items-center justify-between text-sm">
+            <span>Theme</span>
+            <ThemeSwitch />
+          </div>
         </div>
       </SidebarFooter>
     </Sidebar>
