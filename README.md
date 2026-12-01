@@ -231,3 +231,42 @@ JSON reports are stored in `src/results/optimization/`. Model size is XML
 plus BIN in decimal MB. Compression is the matching FP32 size divided by the
 variant size. When the matching FP32 export is missing, a temporary FP32
 baseline is measured from the same checkpoint and input shape.
+
+## Compare three Intel DL Streamer video pipelines
+
+Put an MP4 named `input.mp4` in `data/` and set `BUNDLE` to the unpacked
+model bundle. Export the classifiers with U8 input and normalization in
+the graph, as required by the DL Streamer image used for this test:
+
+```bash
+BUNDLE=/absolute/path/to/model-bundle
+mkdir -p outputs
+docker compose run --rm -T -v "$BUNDLE:/bundle:ro" -v "$PWD/outputs:/outputs" trainer \
+  python evaluation/export_dlstreamer_classifiers.py \
+  --cnn /bundle/weights/cnn.pt --resnet18 /bundle/weights/resnet18.pt \
+  --yolo-ir /bundle/openvino/yolo11s --output /outputs/dls-models
+```
+
+Run all three variants on the same MP4:
+
+```bash
+MODELS="$PWD/outputs/dls-models"
+docker run --rm --entrypoint bash -v "$PWD/src:/app:ro" -v "$MODELS:/models:ro" \
+  -v "$PWD/data:/data:ro" -v "$PWD/outputs:/outputs" intel/dlstreamer:latest -c '
+    if test -f /opt/intel/dlstreamer/scripts/setup_dls_env.sh; then
+      source /opt/intel/dlstreamer/scripts/setup_dls_env.sh
+    fi
+    python3 /app/evaluation/compare_dlstreamer.py --input /data/input.mp4 --models /models --output /outputs
+  '
+```
+
+The test processes the same video on CPU with YOLO alone, YOLO + VehicleCNN
+and YOLO + ResNet-18. Each variant saves an annotated MP4, per-frame JSONL
+metadata and a log. The summary counts emergency proposals, classifier
+decisions and wall-clock time including decode and encode. YOLO-only uses
+the detector's own labels. In the other variants the classifier assigns the
+final class to every detected vehicle, including vehicles YOLO labeled as
+ordinary. Red boxes mark emergency vehicles and green boxes mark ordinary
+vehicles. Gray boxes have no classification result. The report counts
+ordinary-to-emergency and emergency-to-ordinary changes separately.
+JSONL preserves the original proposals and classifier decisions.
