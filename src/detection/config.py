@@ -202,6 +202,8 @@ class StrobeRuntimeConfig:
     min_box_px: int = 18
     window_seconds: float = 1.0
     hold_seconds: float = 0.75
+    unconfirmed_grace_seconds: float = 2.0
+    grace_min_confidence: float = 0.55
     min_strobe_hz: float = 2.2
     max_strobe_hz: float = 12.0
     fast_p2p_thresh: float = 0.30
@@ -215,6 +217,30 @@ class StrobeRuntimeConfig:
             raise ValueError(
                 f"Nieznany strobe.mode: {self.mode}. Dozwolone: {sorted(VALID_STROBE_MODES)}"
             )
+        if self.unconfirmed_grace_seconds < 0.0:
+            raise ValueError(
+                f"strobe.unconfirmed_grace_seconds musi być >= 0, podano: {self.unconfirmed_grace_seconds}"
+            )
+        if not (0.0 <= self.grace_min_confidence <= 1.0):
+            raise ValueError(
+                f"strobe.grace_min_confidence musi być z przedziału [0, 1], podano: {self.grace_min_confidence}"
+            )
+
+
+@dataclass
+class ClassMemoryRuntimeConfig:
+    """Parametry stabilizacji klas YOLO z modułu yolo_polishing.class_memory."""
+
+    enabled: bool = True
+    class_memory_seconds: float = 1.0
+    switch_seconds: float = 0.25
+    locked_switch_seconds: float = 0.75
+    override_seconds: float = 0.20
+    emergency_release_seconds: float = 3.0
+    switch_confidence: float = 0.80
+    track_timeout: float = 0.50
+    match_iou: float = 0.30
+    hold_box_seconds: float = 0.20
 
 
 @dataclass
@@ -226,6 +252,7 @@ class PipelineConfig:
     tracker: TrackerConfig = field(default_factory=TrackerConfig)
     classifier: ClassifierModelConfig = field(default_factory=ClassifierModelConfig)
     strobe: StrobeRuntimeConfig = field(default_factory=StrobeRuntimeConfig)
+    class_memory: ClassMemoryRuntimeConfig = field(default_factory=ClassMemoryRuntimeConfig)
 
     def validate_local(self, stage_override: str | None = None) -> None:
         stage = (stage_override or self.stage).lower()
@@ -299,6 +326,8 @@ def load_config(config_path: Path) -> PipelineConfig:
         min_box_px=int(st_raw.get("min_box_px", 18)),
         window_seconds=float(st_raw.get("window_seconds", 1.0)),
         hold_seconds=float(st_raw.get("hold_seconds", 0.75)),
+        unconfirmed_grace_seconds=float(st_raw.get("unconfirmed_grace_seconds", 2.0)),
+        grace_min_confidence=float(st_raw.get("grace_min_confidence", 0.55)),
         min_strobe_hz=float(st_raw.get("min_strobe_hz", 2.2)),
         max_strobe_hz=float(st_raw.get("max_strobe_hz", 12.0)),
         fast_p2p_thresh=float(st_raw.get("fast_p2p_thresh", 0.30)),
@@ -308,10 +337,25 @@ def load_config(config_path: Path) -> PipelineConfig:
         show_passive=bool(st_raw.get("show_passive", False)),
     )
 
+    cm_raw = raw.get("class_memory") if isinstance(raw.get("class_memory"), dict) else {}
+    class_memory_cfg = ClassMemoryRuntimeConfig(
+        enabled=bool(cm_raw.get("enabled", True)),
+        class_memory_seconds=float(cm_raw.get("class_memory_seconds", 1.0)),
+        switch_seconds=float(cm_raw.get("switch_seconds", 0.25)),
+        locked_switch_seconds=float(cm_raw.get("locked_switch_seconds", 0.75)),
+        override_seconds=float(cm_raw.get("override_seconds", 0.20)),
+        emergency_release_seconds=float(cm_raw.get("emergency_release_seconds", 3.0)),
+        switch_confidence=float(cm_raw.get("switch_confidence", 0.80)),
+        track_timeout=float(cm_raw.get("track_timeout", 0.50)),
+        match_iou=float(cm_raw.get("match_iou", 0.30)),
+        hold_box_seconds=float(cm_raw.get("hold_box_seconds", 0.20)),
+    )
+
     return PipelineConfig(
         vehicle_model=vehicle_cfg,
         stage=str(raw.get("stage", "a")).lower(),
         tracker=tracker_cfg,
         classifier=classifier_cfg,
         strobe=strobe_cfg,
+        class_memory=class_memory_cfg,
     )

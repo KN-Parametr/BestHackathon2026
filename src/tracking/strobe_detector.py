@@ -40,18 +40,19 @@ class Box2D:
 
 @dataclass(frozen=True)
 class VehicleObservation:
-    """Pojedyncza detekcja pojazdu z Modelu 1 + trackera gvatrack (+ opcjonalnie gvaclassify)."""
+    """Pojedyncza detekcja pojazdu z Modelu 1 + trackera / ClassMemory (+ opcjonalnie gvaclassify)."""
 
     track_id: int
     label: str
     confidence: float
     box: Box2D
     classifier_score: float | None = None  # p(emergency) w [0, 1] z gvaclassify (ResNet-18 / CNN)
+    is_held: bool = False                  # True gdy ClassMemory podtrzymuje ostatni box po chwilowym zaniku detekcji
 
 
 @dataclass(frozen=True)
 class ActiveVehicle:
-    """Wynik dla aktywnego pojazdu uprzywilejowanego (potwierdzonego i z wykrytym miganiem świateł)."""
+    """Wynik dla wykrytego pojazdu uprzywilejowanego (potwierdzonego miganiem lub w oknie weryfikacji)."""
 
     track_id: int
     vehicle_type: str
@@ -61,6 +62,7 @@ class ActiveVehicle:
     flash_hz: float
     metrics: FrequencyMetrics
     classifier_score: float | None = None
+    strobe_confirmed: bool = True
 
 
 @dataclass(frozen=True)
@@ -99,6 +101,12 @@ class StrobeConfig:
 
     # Podtrzymanie przez ciemne klatki między błyskami + wygaszanie starych tracków
     hold_seconds: float = 0.75
+    # Okno weryfikacji bez migania (grace period): nowy emergency_vehicle (>= grace_min_confidence)
+    # jest od razu wykryty, a jeśli przez unconfirmed_grace_seconds nie pojawi się miganie -> znika.
+    # Domyślnie 0.0 w klasie bazowej (wsteczna kompatybilność); w stage_strobe.yaml ustawiane na 2.0 s.
+    unconfirmed_grace_seconds: float = 0.0
+    grace_min_confidence: float = 0.55
+    grace_min_frames: int = 3
     stale_track_seconds: float = 2.0
     map_window_frames: int = 14
     lightbar_ema_alpha: float = 0.35
@@ -108,10 +116,12 @@ class StrobeConfig:
     mode: str = "delta"
     enable_white_flash: bool = False
 
-    # Asymetryczne progi trybu 'delta' (niebieski najszybszy, opcjonalny biały tylko przez ścisłe 2D FFT)
+    # Asymetryczne progi trybu 'delta' (wymóg >=5 przejść ON<->OFF = 2.5 pełnego cyklu + czyste 2D FFT)
+    delta_min_transitions: int = 5
+    delta_min_band_ratio: float = 0.58
     blue_fast_p2p_thresh: float = 0.28
     blue_fft_band_rms_thresh: float = 0.09
-    blue_fft_band_ratio_thresh: float = 0.48
+    blue_fft_band_ratio_thresh: float = 0.58
     white_fft_band_rms_thresh: float = 0.14
     white_fft_band_ratio_thresh: float = 0.62
     white_min_p2p: float = 0.35
@@ -146,6 +156,9 @@ class _TrackState:
     red_maps: deque[np.ndarray]
     white_maps: deque[np.ndarray]
     hold_remaining: int = 0
+    vehicle_timeout_remaining: int = 0
+    grace_granted: bool = False
+    grace_conf_streak: int = 0
     last_seen_frame: int = 0
     prev_box_w: int = 0
     last_box: Box2D | None = None
@@ -276,7 +289,7 @@ def _deduplicate_active(
 
     ordered = sorted(
         active,
-        key=lambda v: (v.confidence, -_box_area(v.box_2d)),
+        key=lambda v: (v.strobe_confirmed, v.confidence, -_box_area(v.box_2d)),
         reverse=True,
     )
     kept: list[ActiveVehicle] = []
@@ -308,6 +321,11 @@ class StrobeDetector:
             int(round(cfg.frequency.window_seconds * self.fps)),
         )
         self._hold_frames = max(3, int(round(cfg.hold_seconds * self.fps)))
+        self._grace_frames = (
+            max(1, int(round(cfg.unconfirmed_grace_seconds * self.fps)))
+            if cfg.unconfirmed_grace_seconds > 0.0
+            else 0
+        )
         self._stale_frames = max(15, int(round(cfg.stale_track_seconds * self.fps)))
         self._tracks: dict[int, _TrackState] = {}
         self._frame_idx = 0
@@ -392,10 +410,11 @@ class StrobeDetector:
         return fft_hit
 
     def _evaluate_delta_trigger(self, label: str, metrics: FrequencyMetrics) -> bool:
-        """Asymetryczny wyzwalacz dla trybu 2D Δ-power (niebieski najszybszy, biały przez ścisłe 2D FFT)."""
+        """Asymetryczny wyzwalacz dla trybu 2D Δ-power (wymaga >=5 przejść ON<->OFF = 2.5 cyklu + 2D FFT)."""
         c = self.cfg
         is_known_emergency = label in c.emergency_classes
-        min_tr = c.fast_min_transitions if is_known_emergency else c.other_vehicle_min_transitions
+        min_tr = c.delta_min_transitions if is_known_emergency else max(c.delta_min_transitions + 1, c.other_vehicle_min_transitions)
+        min_ratio = max(c.delta_min_band_ratio, c.fft_band_ratio_thresh)
         blue_min_hz = min(2.0, c.frequency.min_strobe_hz)
 
         # Ścieżka 1: Naprzemienność Red<->Blue w stałych punktach pojazdu
@@ -406,31 +425,16 @@ class StrobeDetector:
         ):
             return True
 
-        # Ścieżka 2: Niebieskie światła (najszybsza ścieżka, brak wymogu aureoli / wysokiego V)
+        # Ścieżka 2: Niebieskie światła (wymagane pełne 2D FFT >= 12 kl. + >=5 przejść ON<->OFF = 2.5 cyklu)
         blue_fft_ok = (
             metrics.num_samples >= c.frequency.min_samples_fft
-            and metrics.full_blue_p2p >= 0.20
+            and metrics.full_blue_p2p >= 0.24
             and metrics.blue_transitions >= min_tr
             and metrics.band_rms >= c.blue_fft_band_rms_thresh
-            and metrics.band_ratio >= c.blue_fft_band_ratio_thresh
+            and metrics.band_ratio >= max(min_ratio, c.blue_fft_band_ratio_thresh)
             and blue_min_hz <= metrics.dominant_hz <= c.frequency.max_strobe_hz
         )
         if blue_fft_ok:
-            return True
-
-        blue_fast_ok = (
-            metrics.num_samples >= c.frequency.min_samples_fast
-            and metrics.blue_peak_to_peak >= c.blue_fast_p2p_thresh
-            and metrics.blue_transitions >= min_tr
-            and (
-                metrics.num_samples < c.frequency.min_samples_fft
-                or (
-                    metrics.band_ratio >= 0.40
-                    and blue_min_hz <= metrics.dominant_hz <= c.frequency.max_strobe_hz
-                )
-            )
-        )
-        if blue_fast_ok:
             return True
 
         # Ścieżka 3: Czerwone światła (pomarańcz wykluczony; dla other_vehicle ostrzejsze FFT)
@@ -445,30 +449,16 @@ class StrobeDetector:
             )
             return red_other_ok
 
+        # Czysty kanał czerwony wymaga pełnego 2D FFT (>=12 kl.) oraz >=5 przejść ON<->OFF
         red_fft_ok = (
             metrics.num_samples >= c.frequency.min_samples_fft
-            and metrics.full_red_p2p >= 0.24
+            and metrics.full_red_p2p >= 0.28
             and metrics.red_transitions >= min_tr
             and metrics.band_rms >= c.fft_band_rms_thresh
-            and metrics.band_ratio >= c.fft_band_ratio_thresh
+            and metrics.band_ratio >= min_ratio
             and c.frequency.min_strobe_hz <= metrics.dominant_hz <= c.frequency.max_strobe_hz
         )
         if red_fft_ok:
-            return True
-
-        red_fast_ok = (
-            metrics.num_samples >= c.frequency.min_samples_fast
-            and metrics.red_peak_to_peak >= c.fast_p2p_thresh
-            and metrics.red_transitions >= min_tr
-            and (
-                metrics.num_samples < c.frequency.min_samples_fft
-                or (
-                    metrics.band_ratio >= 0.45
-                    and c.frequency.min_strobe_hz <= metrics.dominant_hz <= c.frequency.max_strobe_hz
-                )
-            )
-        )
-        if red_fast_ok:
             return True
 
         # Ścieżka 4: Czysto biały stroboskop na dachu/grillu (bez aureoli, wyłącznie ścisłe 2D FFT)
@@ -639,9 +629,33 @@ class StrobeDetector:
             if self.cfg.require_classifier and not cls_can_hold:
                 if state.hold_remaining > 0:
                     state.hold_remaining -= 1
+                if state.vehicle_timeout_remaining > 0:
+                    state.vehicle_timeout_remaining -= 1
                 continue
 
-            if not edge_distorted:
+            # Okno weryfikacji (grace period): pewny emergency_vehicle (>= grace_min_confidence
+            # przez min. grace_min_frames klatek, bez ucięcia przy krawędzi kadru) jest od razu
+            # wykryty, a StrobeDetector ma unconfirmed_grace_seconds na potwierdzenie migania.
+            just_granted_grace = False
+            if (
+                self._grace_frames > 0
+                and not state.grace_granted
+                and not obs.is_held
+                and not edge_distorted
+                and obs.label in self.cfg.emergency_classes
+                and obs.confidence >= self.cfg.grace_min_confidence
+                and cls_ok_now
+            ):
+                state.grace_conf_streak += 1
+                if state.grace_conf_streak >= max(1, int(self.cfg.grace_min_frames)):
+                    state.grace_granted = True
+                    state.vehicle_timeout_remaining = self._grace_frames
+                    just_granted_grace = True
+            elif not state.grace_granted and not obs.is_held:
+                state.grace_conf_streak = 0
+
+            triggered_confirmed = False
+            if not edge_distorted and not obs.is_held:
                 if use_delta:
                     px1, py1, px2, py2 = padded_bounds
                     crop = frame_bgr[py1:py2, px1:px2]
@@ -706,8 +720,15 @@ class StrobeDetector:
                 if metrics.dominant_hz > 0.0:
                     state.last_hz = metrics.dominant_hz
 
-                if triggered and (cls_ok_now or (state.hold_remaining > 0 and cls_can_hold)):
+                if triggered and (
+                    cls_ok_now
+                    or ((state.hold_remaining > 0 or state.vehicle_timeout_remaining > 0) and cls_can_hold)
+                ):
                     state.hold_remaining = self._hold_frames
+                    state.grace_granted = True
+                    if self._grace_frames > 0:
+                        state.vehicle_timeout_remaining = max(self._hold_frames, self._grace_frames)
+                    triggered_confirmed = True
                 elif state.hold_remaining > 0:
                     state.hold_remaining -= 1
             else:
@@ -715,56 +736,79 @@ class StrobeDetector:
                 if state.hold_remaining > 0:
                     state.hold_remaining -= 1
 
-            if state.hold_remaining > 0 and cls_can_hold:
-                if use_delta and state.last_strobe_map is not None:
-                    rel = _localize_lightbar_from_score_map(
-                        state.last_strobe_map,
-                        max_area_ratio=self.cfg.max_lightbar_area_ratio,
-                        min_peak=0.06,
-                    )
-                    if rel is None:
-                        rel = _localize_lightbar_relative(state.maps, self.cfg.max_lightbar_area_ratio)
-                else:
-                    rel = _localize_lightbar_relative(state.maps, self.cfg.max_lightbar_area_ratio)
+            if not triggered_confirmed and not just_granted_grace and state.vehicle_timeout_remaining > 0:
+                state.vehicle_timeout_remaining -= 1
 
-                if rel is not None:
-                    if state.last_rel_lightbar is None:
-                        state.last_rel_lightbar = rel
-                    else:
-                        a = self.cfg.lightbar_ema_alpha
-                        prev = state.last_rel_lightbar
-                        state.last_rel_lightbar = (
-                            a * rel[0] + (1.0 - a) * prev[0],
-                            a * rel[1] + (1.0 - a) * prev[1],
-                            a * rel[2] + (1.0 - a) * prev[2],
-                            a * rel[3] + (1.0 - a) * prev[3],
+            strobe_active = state.hold_remaining > 0 and cls_can_hold
+            grace_active = state.vehicle_timeout_remaining > 0 and cls_can_hold
+            if strobe_active or grace_active:
+                if strobe_active:
+                    if use_delta and state.last_strobe_map is not None:
+                        rel = _localize_lightbar_from_score_map(
+                            state.last_strobe_map,
+                            max_area_ratio=self.cfg.max_lightbar_area_ratio,
+                            min_peak=0.06,
                         )
+                        if rel is None:
+                            rel = _localize_lightbar_relative(state.maps, self.cfg.max_lightbar_area_ratio)
+                    else:
+                        rel = _localize_lightbar_relative(state.maps, self.cfg.max_lightbar_area_ratio)
 
-                lightbar_box = (
-                    _project_relative_box(
-                        state.last_rel_lightbar,
-                        padded_bounds,
-                        frame_w,
-                        frame_h,
-                    )
-                    if state.last_rel_lightbar is not None
-                    else None
-                )
+                    if rel is not None:
+                        if state.last_rel_lightbar is None:
+                            state.last_rel_lightbar = rel
+                        else:
+                            a = self.cfg.lightbar_ema_alpha
+                            prev = state.last_rel_lightbar
+                            state.last_rel_lightbar = (
+                                a * rel[0] + (1.0 - a) * prev[0],
+                                a * rel[1] + (1.0 - a) * prev[1],
+                                a * rel[2] + (1.0 - a) * prev[2],
+                                a * rel[3] + (1.0 - a) * prev[3],
+                            )
 
-                active.append(
-                    ActiveVehicle(
-                        track_id=obs.track_id,
-                        vehicle_type=obs.label,
-                        confidence=obs.confidence,
-                        box_2d=obs.box,
-                        lightbar_box_2d=lightbar_box,
-                        flash_hz=round(state.last_hz, 2),
-                        metrics=metrics,
-                        classifier_score=round(state.cls_ema, 4)
-                        if state.cls_ema is not None
-                        else None,
+                    lightbar_box = (
+                        _project_relative_box(
+                            state.last_rel_lightbar,
+                            padded_bounds,
+                            frame_w,
+                            frame_h,
+                        )
+                        if state.last_rel_lightbar is not None
+                        else None
                     )
-                )
+
+                    active.append(
+                        ActiveVehicle(
+                            track_id=obs.track_id,
+                            vehicle_type=obs.label,
+                            confidence=obs.confidence,
+                            box_2d=obs.box,
+                            lightbar_box_2d=lightbar_box,
+                            flash_hz=round(state.last_hz, 2),
+                            metrics=metrics,
+                            classifier_score=round(state.cls_ema, 4)
+                            if state.cls_ema is not None
+                            else None,
+                            strobe_confirmed=True,
+                        )
+                    )
+                else:
+                    active.append(
+                        ActiveVehicle(
+                            track_id=obs.track_id,
+                            vehicle_type=obs.label,
+                            confidence=obs.confidence,
+                            box_2d=obs.box,
+                            lightbar_box_2d=None,
+                            flash_hz=0.0,
+                            metrics=metrics,
+                            classifier_score=round(state.cls_ema, 4)
+                            if state.cls_ema is not None
+                            else None,
+                            strobe_confirmed=False,
+                        )
+                    )
 
         # Usuwanie dawno niewidzianych tracków (brak wycieku pamięci na długich nagraniach)
         stale_ids = [
