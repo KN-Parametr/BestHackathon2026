@@ -7,13 +7,25 @@ vehicle_model:
   xml: "/app/models/openvino/yolo11s-binary-best/FP16/yolo11s-binary-best.xml"
   labels: "/app/models/openvino/yolo11s-binary-best/FP16/labels.txt"
   device: "GPU"                # Intel iGPU (lub AUTO)
-  threshold: 0.35
+  threshold: 0.30
   nireq: 4
   inference_interval: 1
   pre_process_backend: null    # automatycznie: va-surface-sharing dla GPU
 
 tracker:
   tracking_type: "zero-term-imageless"
+
+class_memory:
+  enabled: true
+  class_memory_seconds: 1.0
+  switch_seconds: 0.25
+  locked_switch_seconds: 0.75
+  override_seconds: 0.20
+  emergency_release_seconds: 3.0
+  switch_confidence: 0.80
+  track_timeout: 0.50
+  match_iou: 0.30
+  hold_box_seconds: 0.20
 
 classifier:
   enabled: false               # wyłączony domyślnie (opcjonalnie --classifier resnet18 --classifier-device NPU)
@@ -36,6 +48,8 @@ strobe:
   min_box_px: 18
   window_seconds: 1.0
   hold_seconds: 0.75
+  unconfirmed_grace_seconds: 2.0   # okno weryfikacji bez migania (po 2.0 s bez błysków pojazd znika)
+  grace_min_confidence: 0.55       # minimalna pewność YOLO do wejścia w okno weryfikacji
   min_strobe_hz: 2.2
   max_strobe_hz: 12.0
   fast_p2p_thresh: 0.30

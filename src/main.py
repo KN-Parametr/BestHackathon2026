@@ -93,6 +93,23 @@ def parse_args() -> argparse.Namespace:
         help="Wyłącza 3. kanał czysto białych błysków w trybie strobe 'delta' (domyślnie wyłączony)",
     )
     parser.add_argument(
+        "--no-class-memory",
+        action="store_true",
+        help="Wyłącza stabilizację klas yolo_polishing.ClassMemory przed StrobeDetector",
+    )
+    parser.add_argument(
+        "--grace-seconds",
+        type=float,
+        default=None,
+        help="Okno weryfikacji (s) dla emergency_vehicle zanim zostanie odrzucony bez migania (0=wył., dom. 2.0)",
+    )
+    parser.add_argument(
+        "--grace-min-conf",
+        type=float,
+        default=None,
+        help="Minimalna pewność YOLO (0-1) do wejścia w okno weryfikacji bez migania (dom. 0.55)",
+    )
+    parser.add_argument(
         "--strict-json",
         action="store_true",
         help="Zapisuj w JSON wyłącznie ścisłe pola specyfikacji (confidence, box_2d, lightbar_box_2d)",
@@ -163,6 +180,12 @@ def resolve_config(args: argparse.Namespace) -> PipelineConfig:
         cfg.strobe.enable_white_flash = True
     if args.no_white_flash:
         cfg.strobe.enable_white_flash = False
+    if args.no_class_memory:
+        cfg.class_memory.enabled = False
+    if args.grace_seconds is not None:
+        cfg.strobe.unconfirmed_grace_seconds = args.grace_seconds
+    if args.grace_min_conf is not None:
+        cfg.strobe.grace_min_confidence = args.grace_min_conf
     if args.strict_json:
         cfg.strobe.strict_spec = True
     if args.show_passive:

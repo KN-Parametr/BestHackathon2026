@@ -113,8 +113,11 @@ def build_strobe_gvapython_element(
     classify_only: bool = False,
     strobe_mode: str = "delta",
     enable_white_flash: bool = False,
+    class_memory_enabled: bool = True,
+    unconfirmed_grace_seconds: float = 2.0,
+    grace_min_confidence: float = 0.55,
 ) -> str:
-    """Buduje element gvapython wywołujący StrobePipelineNode (weryfikacja klasyfikatora + Δ-power/HSV/FFT + NMS + JSON)."""
+    """Buduje element gvapython wywołujący StrobePipelineNode (ClassMemory + Δ-power/HSV/FFT + NMS + JSON)."""
     module_path = (Path(__file__).resolve().parent / "strobe_node.py").resolve()
     kwargs_payload = {
         "config_path": str(config_path.expanduser().resolve()) if config_path else "",
@@ -129,6 +132,9 @@ def build_strobe_gvapython_element(
         "classify_only": bool(classify_only),
         "strobe_mode": str(strobe_mode),
         "enable_white_flash": bool(enable_white_flash),
+        "class_memory_enabled": bool(class_memory_enabled),
+        "unconfirmed_grace_seconds": float(unconfirmed_grace_seconds),
+        "grace_min_confidence": float(grace_min_confidence),
     }
     kwarg_json = json.dumps(kwargs_payload, separators=(",", ":"))
     kwarg_escaped = kwarg_json.replace('"', '\\"')
@@ -198,6 +204,9 @@ def build_pipeline(
             classify_only=(stage == "classify"),
             strobe_mode=cfg.strobe.mode,
             enable_white_flash=cfg.strobe.enable_white_flash,
+            class_memory_enabled=cfg.class_memory.enabled,
+            unconfirmed_grace_seconds=cfg.strobe.unconfirmed_grace_seconds,
+            grace_min_confidence=cfg.strobe.grace_min_confidence,
         )
         core = (
             f'filesrc location="{input_resolved}" ! '

@@ -17,7 +17,12 @@ import time
 import cv2
 import numpy as np
 
-from detection.config import ClassifierModelConfig, StrobeRuntimeConfig, load_config
+from detection.config import (
+    ClassMemoryRuntimeConfig,
+    ClassifierModelConfig,
+    StrobeRuntimeConfig,
+    load_config,
+)
 from tracking.frequency import FrequencyConfig
 from tracking.json_contract import JsonFrameWriter
 from tracking.strobe_detector import (
@@ -27,6 +32,7 @@ from tracking.strobe_detector import (
     StrobeDetector,
     VehicleObservation,
 )
+from yolo_polishing.class_memory import ClassMemory, Detection, MemoryConfig
 
 
 def _build_strobe_config(
@@ -50,6 +56,8 @@ def _build_strobe_config(
         fft_band_rms_thresh=rt.fft_band_rms_thresh,
         fft_band_ratio_thresh=rt.fft_band_ratio_thresh,
         hold_seconds=rt.hold_seconds,
+        unconfirmed_grace_seconds=float(rt.unconfirmed_grace_seconds),
+        grace_min_confidence=float(rt.grace_min_confidence),
         require_classifier=bool(clf.enabled),
         classifier_threshold=float(clf.threshold),
         classifier_ema_alpha=float(clf.track_ema_alpha),
@@ -150,8 +158,12 @@ def _draw_hud(
         cv2.rectangle(view, (b.x_min, b.y_min), (b.x_max, b.y_max), _color_for(view, box_bgr), 3)
         cls_part = f" | CLS {int(v.classifier_score * 100)}%" if v.classifier_score is not None else ""
         hz_part = f" | {v.flash_hz:.1f} Hz" if v.flash_hz > 0.0 else ""
-        prefix = "VERIFIED" if classify_only else "ACTIVE"
-        label_txt = f"{prefix} {v.vehicle_type.upper()} {int(v.confidence * 100)}%{cls_part}{hz_part}"
+        if classify_only:
+            label_txt = f"VERIFIED {v.vehicle_type.upper()} {int(v.confidence * 100)}%{cls_part}"
+        elif v.strobe_confirmed:
+            label_txt = f"ACTIVE {v.vehicle_type.upper()} {int(v.confidence * 100)}%{cls_part}{hz_part}"
+        else:
+            label_txt = f"{v.vehicle_type.upper()} {int(v.confidence * 100)}%{cls_part}"
         _draw_label_pill(
             view,
             label_txt,
@@ -220,7 +232,7 @@ def _draw_hud(
 
 
 class StrobePipelineNode:
-    """Instancja wtyczki gvapython obsługująca weryfikację klasyfikatora, detekcję świateł, JSON i HUD."""
+    """Instancja wtyczki gvapython obsługująca ClassMemory, klasyfikator, detekcję świateł, JSON i HUD."""
 
     def __init__(
         self,
@@ -237,13 +249,18 @@ class StrobePipelineNode:
         classify_only: bool = False,
         strobe_mode: str | None = None,
         enable_white_flash: bool | None = None,
+        class_memory_enabled: bool | None = None,
+        unconfirmed_grace_seconds: float | None = None,
+        grace_min_confidence: float | None = None,
     ) -> None:
         rt_cfg = StrobeRuntimeConfig()
         clf_cfg = ClassifierModelConfig()
+        cm_cfg = ClassMemoryRuntimeConfig()
         if config_path and Path(config_path).is_file():
             loaded = load_config(Path(config_path))
             rt_cfg = loaded.strobe
             clf_cfg = loaded.classifier
+            cm_cfg = loaded.class_memory
 
         if strict_spec:
             rt_cfg.strict_spec = True
@@ -253,6 +270,12 @@ class StrobePipelineNode:
             rt_cfg.mode = str(strobe_mode).lower()
         if enable_white_flash is not None:
             rt_cfg.enable_white_flash = bool(enable_white_flash)
+        if unconfirmed_grace_seconds is not None:
+            rt_cfg.unconfirmed_grace_seconds = float(unconfirmed_grace_seconds)
+        if grace_min_confidence is not None:
+            rt_cfg.grace_min_confidence = float(grace_min_confidence)
+        if class_memory_enabled is not None:
+            cm_cfg.enabled = bool(class_memory_enabled)
         if classifier_enabled is not None:
             clf_cfg.enabled = bool(classifier_enabled)
         if classifier_threshold is not None:
@@ -266,10 +289,29 @@ class StrobePipelineNode:
 
         self._rt_cfg = rt_cfg
         self._clf_cfg = clf_cfg
+        self._cm_cfg = cm_cfg
         self._classify_only = bool(classify_only)
         self._strobe_cfg = _build_strobe_config(rt_cfg, clf_cfg, classify_only=self._classify_only)
+        self._class_memory: ClassMemory | None = (
+            ClassMemory(
+                MemoryConfig(
+                    class_memory_seconds=cm_cfg.class_memory_seconds,
+                    switch_seconds=cm_cfg.switch_seconds,
+                    locked_switch_seconds=cm_cfg.locked_switch_seconds,
+                    override_seconds=cm_cfg.override_seconds,
+                    emergency_release_seconds=cm_cfg.emergency_release_seconds,
+                    switch_confidence=cm_cfg.switch_confidence,
+                    track_timeout=cm_cfg.track_timeout,
+                    match_iou=cm_cfg.match_iou,
+                    hold_box_seconds=cm_cfg.hold_box_seconds,
+                )
+            )
+            if cm_cfg.enabled
+            else None
+        )
         self._detector: StrobeDetector | None = None
         self._default_fps = float(fps)
+        self._frame_count = 0
         self._writer = JsonFrameWriter(
             Path(json_out) if json_out else None,
             strict_spec=rt_cfg.strict_spec,
@@ -306,6 +348,7 @@ class StrobePipelineNode:
 
     def process_frame(self, frame) -> bool:
         detector = self._ensure_detector(frame)
+        self._frame_count += 1
 
         observations: list[VehicleObservation] = []
         raw_regions = list(frame.regions())
@@ -313,33 +356,73 @@ class StrobePipelineNode:
         with frame.data() as mat:
             frame_h, frame_w = mat.shape[:2]
 
-            for roi in raw_regions:
-                rect = roi.rect()
-                x1 = max(0, min(frame_w - 2, int(rect.x)))
-                y1 = max(0, min(frame_h - 2, int(rect.y)))
-                x2 = max(x1 + 1, min(frame_w - 1, int(rect.x + rect.w)))
-                y2 = max(y1 + 1, min(frame_h - 1, int(rect.y + rect.h)))
-
-                track_id = roi.object_id()
-                if track_id is None or track_id < 0:
-                    self._fallback_track_counter += 1
-                    track_id = self._fallback_track_counter
-
-                cls_score = (
-                    _extract_classifier_score(roi, positive_label=self._clf_cfg.positive_label)
-                    if self._clf_cfg.enabled
-                    else None
-                )
-
-                observations.append(
-                    VehicleObservation(
-                        track_id=int(track_id),
-                        label=str(roi.label() or "vehicle"),
-                        confidence=float(roi.confidence()),
-                        box=Box2D(x1, y1, x2, y2),
-                        classifier_score=cls_score,
+            if self._class_memory is not None:
+                raw_detections: list[Detection] = []
+                cls_by_box: dict[tuple[int, int, int, int], float | None] = {}
+                for roi in raw_regions:
+                    rect = roi.rect()
+                    x1 = max(0, min(frame_w - 2, int(rect.x)))
+                    y1 = max(0, min(frame_h - 2, int(rect.y)))
+                    x2 = max(x1 + 1, min(frame_w - 1, int(rect.x + rect.w)))
+                    y2 = max(y1 + 1, min(frame_h - 1, int(rect.y + rect.h)))
+                    bw = x2 - x1
+                    bh = y2 - y1
+                    if bw <= 0 or bh <= 0:
+                        continue
+                    box_xywh = (x1, y1, bw, bh)
+                    raw_detections.append(
+                        Detection(box_xywh, str(roi.label() or "vehicle"), float(roi.confidence()))
                     )
-                )
+                    if self._clf_cfg.enabled:
+                        cls_by_box[box_xywh] = _extract_classifier_score(
+                            roi, positive_label=self._clf_cfg.positive_label
+                        )
+
+                now_sec = self._frame_count / max(1.0, detector.fps)
+                for stable_id, track, held in self._class_memory.update(raw_detections, now_sec):
+                    bx, by, bw, bh = track.detection.box
+                    x1 = max(0, min(frame_w - 2, int(bx)))
+                    y1 = max(0, min(frame_h - 2, int(by)))
+                    x2 = max(x1 + 1, min(frame_w - 1, int(bx + bw)))
+                    y2 = max(y1 + 1, min(frame_h - 1, int(by + bh)))
+                    observations.append(
+                        VehicleObservation(
+                            track_id=int(stable_id),
+                            label=str(track.label),
+                            confidence=float(track.detection.confidence),
+                            box=Box2D(x1, y1, x2, y2),
+                            classifier_score=cls_by_box.get(track.detection.box) if not held else None,
+                            is_held=bool(held),
+                        )
+                    )
+            else:
+                for roi in raw_regions:
+                    rect = roi.rect()
+                    x1 = max(0, min(frame_w - 2, int(rect.x)))
+                    y1 = max(0, min(frame_h - 2, int(rect.y)))
+                    x2 = max(x1 + 1, min(frame_w - 1, int(rect.x + rect.w)))
+                    y2 = max(y1 + 1, min(frame_h - 1, int(rect.y + rect.h)))
+
+                    track_id = roi.object_id()
+                    if track_id is None or track_id < 0:
+                        self._fallback_track_counter += 1
+                        track_id = self._fallback_track_counter
+
+                    cls_score = (
+                        _extract_classifier_score(roi, positive_label=self._clf_cfg.positive_label)
+                        if self._clf_cfg.enabled
+                        else None
+                    )
+
+                    observations.append(
+                        VehicleObservation(
+                            track_id=int(track_id),
+                            label=str(roi.label() or "vehicle"),
+                            confidence=float(roi.confidence()),
+                            box=Box2D(x1, y1, x2, y2),
+                            classifier_score=cls_score,
+                        )
+                    )
 
             active_vehicles = detector.update(mat, observations)
             self._writer.write(active_vehicles)

@@ -1,6 +1,6 @@
-# Główny potok Intel DL Streamer (bez ResNet-18):
-#   Etap 1: gvadetect  (YOLO11s binary FP16 -> kandydaci emergency_vehicle)
-#   Etap 2: gvatrack   (zero-term-imageless -> track_id)
+# Główny potok Intel DL Streamer (YOLO11s + ClassMemory + Roof-Only StrobeDetector Δ-Power):
+#   Etap 1: gvadetect  (YOLO11s binary FP16 -> emergency_vehicle + other_vehicle)
+#   Etap 2: gvatrack + yolo_polishing.ClassMemory (stabilne track_id + pamięć klasy emergency 3.0 s)
 #   Etap 3: gvapython  (Roof-Only StrobeDetector Δ-Power + lightbar_box_2d + NMS + JSON + HUD)
 
 stage: "strobe"
@@ -9,13 +9,25 @@ vehicle_model:
   xml: "/app/models/openvino/yolo11s-binary-best/FP16/yolo11s-binary-best.xml"
   labels: "/app/models/openvino/yolo11s-binary-best/FP16/labels.txt"
   device: "CPU"                # na sprzęcie Intela zmień na: "GPU" lub "AUTO"
-  threshold: 0.35
+  threshold: 0.30              # próg YOLO (łatwy do zmiany flagą --threshold)
   nireq: 4
   inference_interval: 1        # przy zmianie na 2 ustaw tracking_type: "short-term-imageless"
   pre_process_backend: null
 
 tracker:
   tracking_type: "zero-term-imageless"
+
+class_memory:
+  enabled: true                # stabilizacja klas z yolo_polishing (wyłącz flagą --no-class-memory)
+  class_memory_seconds: 1.0
+  switch_seconds: 0.25
+  locked_switch_seconds: 0.75
+  override_seconds: 0.20
+  emergency_release_seconds: 3.0
+  switch_confidence: 0.80
+  track_timeout: 0.50
+  match_iou: 0.30
+  hold_box_seconds: 0.20
 
 classifier:
   enabled: false               # wyłączony w głównym potoku (można włączyć z CLI przez --classifier resnet18)
@@ -38,6 +50,8 @@ strobe:
   min_box_px: 18
   window_seconds: 1.0
   hold_seconds: 0.75
+  unconfirmed_grace_seconds: 2.0   # okno weryfikacji bez migania (po 2.0 s bez błysków pojazd znika)
+  grace_min_confidence: 0.55       # minimalna pewność YOLO do wejścia w okno weryfikacji
   min_strobe_hz: 2.2
   max_strobe_hz: 12.0
   fast_p2p_thresh: 0.30

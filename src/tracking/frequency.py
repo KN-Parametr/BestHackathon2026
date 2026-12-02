@@ -319,8 +319,20 @@ def analyze_spatial_temporal(
     best_red_p2p = 0.0
 
     for py, px in candidates:
-        b_s = blue_stack[:, py, px]
-        r_s = red_stack[:, py, px]
+        # Test „prawdziwego gaśnięcia” w otoczeniu 3x3 kafelków (±1 komórka):
+        # drgająca krawędź statycznego obiektu nie gaśnie (min > 0.35 * max),
+        # a okienko 3x3 nie skleja bliskich naprzemiennych lewych/prawych kogutów na dachu!
+        ny1, ny2 = max(0, py - 1), min(h, py + 2)
+        nx1, nx2 = max(0, px - 1), min(w, px + 2)
+        b_s = blue_stack[:, ny1:ny2, nx1:nx2].max(axis=(1, 2))
+        r_s = red_stack[:, ny1:ny2, nx1:nx2].max(axis=(1, 2))
+        # Jeśli obiekt nigdy nie gaśnie wyraźnie (min > 0.35 * max), tłumimy fałszywe drganie krawędzi
+        b_hi = float(b_s.max())
+        if b_hi > 0.0 and float(b_s.min()) > 0.35 * b_hi:
+            b_s = np.full_like(b_s, b_hi)
+        r_hi = float(r_s.max())
+        if r_hi > 0.0 and float(r_s.min()) > 0.35 * r_hi:
+            r_s = np.full_like(r_s, r_hi)
         t_s = np.maximum(b_s, r_s)
         m = analyze_signal(b_s, r_s, t_s, fps, cfg)
         rank = _rank_metrics(m)
