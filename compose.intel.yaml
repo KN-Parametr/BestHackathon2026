@@ -1,0 +1,33 @@
+# Nakładka Docker Compose dla laptopa z Intel iGPU (Core / Core Ultra).
+# Dla maszyn z Intel NPU (/dev/accel) dołącz też compose.intel-npu.yaml
+# lub użyj gotowego skryptu: ./scripts/run_intel.sh up
+#
+# Ręczne uruchomienie:
+#   RENDER_GID=$(stat -c '%g' /dev/dri/renderD128) VIDEO_GID=$(stat -c '%g' /dev/dri/card0 2>/dev/null || stat -c '%g' /dev/dri/card1) \
+#     docker compose -f compose.yaml -f compose.intel.yaml up -d --build
+
+services:
+  backend:
+    environment:
+      PIPELINE_ADAPTER: ${PIPELINE_ADAPTER:-dlstreamer}
+      PIPELINE_CONFIG: ${PIPELINE_CONFIG:-/app/configs/prod_intel.yaml}
+      # Domyślnie Intel iGPU. Alternatywy: NPU, AUTO, MULTI:GPU,NPU, CPU
+      PIPELINE_DEVICE: ${PIPELINE_DEVICE:-GPU}
+      PIPELINE_CLASSIFIER_ENABLED: ${PIPELINE_CLASSIFIER_ENABLED:-}
+      PIPELINE_CLASSIFIER_DEVICE: ${PIPELINE_CLASSIFIER_DEVICE:-NPU}
+      PIPELINE_INFERENCE_INTERVAL: ${PIPELINE_INFERENCE_INTERVAL:-}
+      LIBVA_DRIVER_NAME: ${LIBVA_DRIVER_NAME:-iHD}
+    devices:
+      - /dev/dri:/dev/dri
+    group_add:
+      - "${RENDER_GID:-render}"
+      - "${VIDEO_GID:-video}"
+
+  dlstreamer:
+    environment:
+      - LIBVA_DRIVER_NAME=${LIBVA_DRIVER_NAME:-iHD}
+    devices:
+      - /dev/dri:/dev/dri
+    group_add:
+      - "${RENDER_GID:-render}"
+      - "${VIDEO_GID:-video}"

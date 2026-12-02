@@ -1,16 +1,20 @@
-# Konfiguracja produkcyjna na platformę Intela (Intel iGPU + CPU, bez ResNet-18)
-# 100% lokalna inferencja OpenVINO IR: YOLO11s na iGPU + Roof-Only StrobeDetector Δ-Power na CPU.
+# Konfiguracja produkcyjna na platformę Intela (Intel iGPU + NPU + CPU)
+# 100% lokalna inferencja OpenVINO IR:
+#   - Domyślnie: YOLO11s na Intel iGPU (device: "GPU"; nadpisz przez PIPELINE_DEVICE=NPU / AUTO / MULTI:GPU,NPU)
+#   - Opcjonalnie: ResNet-18 na Intel NPU (PIPELINE_CLASSIFIER_ENABLED=true, PIPELINE_CLASSIFIER_DEVICE=NPU)
+#   - StrobeDetector Δ-Power + ClassMemory na CPU (< 2 ms/klatkę).
 
 stage: "strobe"
 
 vehicle_model:
   xml: "/app/models/openvino/yolo11s-binary-best/FP16/yolo11s-binary-best.xml"
   labels: "/app/models/openvino/yolo11s-binary-best/FP16/labels.txt"
-  device: "GPU"                # Intel iGPU (lub AUTO)
+  device: "GPU"                 # Intel iGPU (alternatywy: "NPU", "AUTO", "MULTI:GPU,NPU")
   threshold: 0.30
-  nireq: 4
+  nireq: 4                      # dla MULTI:GPU,NPU warto zwiększyć do 6
   inference_interval: 1
-  pre_process_backend: null    # automatycznie: va-surface-sharing dla GPU
+  pre_process_backend: "opencv" # bezpieczny z pamięcią systemową BGRx dla gvapython (inferencja 100% na GPU/NPU!)
+  ie_config: "PERFORMANCE_HINT=THROUGHPUT"
 
 tracker:
   tracking_type: "zero-term-imageless"
@@ -28,17 +32,18 @@ class_memory:
   hold_box_seconds: 0.20
 
 classifier:
-  enabled: false               # wyłączony domyślnie (opcjonalnie --classifier resnet18 --classifier-device NPU)
+  enabled: false                # wyłączony domyślnie (włącz: PIPELINE_CLASSIFIER_ENABLED=true lub --classifier resnet18)
   xml: "/app/models/openvino/resnet18-verifier/FP16/model.xml"
   model_proc: "/app/models/openvino/resnet18-verifier/FP16/model-proc.json"
-  device: "NPU"
+  device: "NPU"                 # Intel NPU (Core Ultra)
   object_class: "emergency_vehicle"
   nireq: 4
   reclassify_interval: 3
   threshold: 0.50
   positive_label: "emergency"
   track_ema_alpha: 0.45
-  pre_process_backend: null
+  pre_process_backend: "opencv"
+  ie_config: "PERFORMANCE_HINT=THROUGHPUT"
 
 strobe:
   mode: "delta"

@@ -1,0 +1,12 @@
+# Dodatkowa nakładka Docker Compose dla Intel NPU (/dev/accel na Core Ultra).
+# Używana razem z compose.yaml + compose.intel.yaml (automatycznie przez ./scripts/run_intel.sh).
+# Uprawnienia grupy render/video są już przekazywane przez compose.intel.yaml.
+
+services:
+  backend:
+    devices:
+      - /dev/accel:/dev/accel
+
+  dlstreamer:
+    devices:
+      - /dev/accel:/dev/accel

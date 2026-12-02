@@ -178,6 +178,24 @@ def _load_cfg(config_path: Path | None):
     if device:
         log.info("PIPELINE_DEVICE=%s nadpisuje vehicle_model.device (%s)", device, cfg.vehicle_model.device)
         cfg.vehicle_model.device = device.upper()
+
+    clf_enabled = os.environ.get("PIPELINE_CLASSIFIER_ENABLED", "").strip().lower()
+    if clf_enabled in ("1", "true", "yes", "on"):
+        cfg.classifier.enabled = True
+    elif clf_enabled in ("0", "false", "no", "off"):
+        cfg.classifier.enabled = False
+
+    clf_device = os.environ.get("PIPELINE_CLASSIFIER_DEVICE", "").strip()
+    if clf_device:
+        cfg.classifier.device = clf_device.upper()
+
+    interval_raw = os.environ.get("PIPELINE_INFERENCE_INTERVAL", "").strip()
+    if interval_raw:
+        try:
+            cfg.vehicle_model.inference_interval = max(1, int(interval_raw))
+        except ValueError as exc:
+            raise PipelineError(f"Nieprawidlowa wartosc PIPELINE_INFERENCE_INTERVAL={interval_raw!r}") from exc
+
     return cfg, (path if path.is_file() else None)
 
 

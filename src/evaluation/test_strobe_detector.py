@@ -277,6 +277,50 @@ class TestStrobeDetector(unittest.TestCase):
             self.assertIn("StrobePipelineNode", pipe)
             self.assertIn("gvafpscounter", pipe)
 
+    def test_prod_intel_gpu_npu_pipeline_uses_safe_preprocess_and_throughput_hint(self) -> None:
+        """prod_intel.yaml na GPU/NPU z BGRx system memory używa pre-process-backend=opencv i PERFORMANCE_HINT."""
+        cfg = load_config(SRC_DIR / "configs" / "prod_intel.yaml")
+        self.assertEqual(cfg.vehicle_model.device, "GPU")
+        self.assertEqual(cfg.classifier.device, "NPU")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            det_xml = tmp_dir / "det.xml"
+            det_bin = tmp_dir / "det.bin"
+            labels_path = tmp_dir / "labels.txt"
+            clf_xml = tmp_dir / "clf.xml"
+            clf_bin = tmp_dir / "clf.bin"
+            clf_proc = tmp_dir / "model-proc.json"
+            video_in = tmp_dir / "in.mp4"
+
+            det_xml.write_text("<net/>", encoding="utf-8")
+            det_bin.write_bytes(b"\x00\x01")
+            labels_path.write_text("other_vehicle\nemergency_vehicle\n", encoding="utf-8")
+            clf_xml.write_text("<net/>", encoding="utf-8")
+            clf_bin.write_bytes(b"\x00\x01")
+            clf_proc.write_text('{"json_schema_version":"2.2.0"}', encoding="utf-8")
+            video_in.write_bytes(b"mp4")
+
+            cfg.vehicle_model.xml = det_xml
+            cfg.vehicle_model.labels = labels_path
+            cfg.classifier.enabled = True
+            cfg.classifier.xml = clf_xml
+            cfg.classifier.model_proc = clf_proc
+
+            for dev in ("GPU", "NPU", "MULTI:GPU,NPU"):
+                cfg.vehicle_model.device = dev
+                pipe = build_pipeline(
+                    cfg=cfg,
+                    input_mp4=video_in,
+                    jpeg_stream_out=tmp_dir / "frames.mjpeg",
+                    json_out=tmp_dir / "out.jsonl",
+                )
+                self.assertIn(f"device={dev}", pipe)
+                self.assertIn("device=NPU", pipe)
+                self.assertIn("pre-process-backend=opencv", pipe)
+                self.assertNotIn("va-surface-sharing", pipe)
+                self.assertIn('ie-config="PERFORMANCE_HINT=THROUGHPUT"', pipe)
+
     def test_cascade_pipeline_builder_includes_gvaclassify(self) -> None:
         cfg = load_config(SRC_DIR / "configs" / "stage_strobe.yaml")
         cfg.classifier.enabled = True

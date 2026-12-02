@@ -43,9 +43,16 @@ def pick_h264_encoder(prefer_hw: bool = False) -> tuple[str, str]:
     raise RuntimeError(f"Brak dostępnego enkodera wideo w GStreamerze (sprawdzono: {tried}).")
 
 
-def _resolve_preprocess_backend(device: str, configured: str | None) -> str | None:
+def _resolve_preprocess_backend(
+    device: str, configured: str | None, *, system_memory: bool = False
+) -> str | None:
     if configured:
         return configured
+    # Gdy wejście do gvadetect/gvaclassify jest w pamięci systemowej (video/x-raw,format=BGRx dla gvapython),
+    # backendy VA (va-surface-sharing / va) wymagają VAMemory i mogą zerwać negocjację capsów na iGPU/NPU.
+    # 'opencv' bezpiecznie robi pre-process, podczas gdy sama inferencja OpenVINO leci w 100% na GPU/NPU.
+    if system_memory:
+        return "opencv"
     device_upper = device.upper()
     if device_upper == "CPU":
         return "opencv"
@@ -53,13 +60,13 @@ def _resolve_preprocess_backend(device: str, configured: str | None) -> str | No
         return "va-surface-sharing"
     if device_upper == "NPU":
         return "va"
-    return None
+    return "opencv"
 
 
-def build_gvadetect_element(cfg: PipelineConfig) -> str:
+def build_gvadetect_element(cfg: PipelineConfig, *, system_memory: bool = False) -> str:
     """Buduje konfigurację wtyczki gvadetect dla lokalnego modelu OpenVINO IR."""
     vm = cfg.vehicle_model
-    backend = _resolve_preprocess_backend(vm.device, vm.pre_process_backend)
+    backend = _resolve_preprocess_backend(vm.device, vm.pre_process_backend, system_memory=system_memory)
 
     parts = [
         f'gvadetect model="{vm.xml.expanduser().resolve()}"',
@@ -70,6 +77,8 @@ def build_gvadetect_element(cfg: PipelineConfig) -> str:
     ]
     if backend:
         parts.append(f"pre-process-backend={backend}")
+    if vm.ie_config:
+        parts.append(f'ie-config="{vm.ie_config}"')
     if vm.labels is not None:
         parts.append(f'labels-file="{vm.labels.expanduser().resolve()}"')
     return " ".join(parts)
@@ -80,11 +89,11 @@ def build_gvatrack_element(cfg: PipelineConfig) -> str:
     return f"gvatrack tracking-type={cfg.tracker.tracking_type}"
 
 
-def build_gvaclassify_element(cfg: PipelineConfig) -> str:
+def build_gvaclassify_element(cfg: PipelineConfig, *, system_memory: bool = False) -> str:
     """Buduje konfigurację wtyczki gvaclassify dla lokalnego klasyfikatora ROI (ResNet-18 / CNN)."""
     clf = cfg.classifier
     assert clf.xml is not None and clf.model_proc is not None
-    backend = _resolve_preprocess_backend(clf.device, clf.pre_process_backend)
+    backend = _resolve_preprocess_backend(clf.device, clf.pre_process_backend, system_memory=system_memory)
 
     parts = [
         f'gvaclassify model="{clf.xml.expanduser().resolve()}"',
@@ -97,6 +106,8 @@ def build_gvaclassify_element(cfg: PipelineConfig) -> str:
     ]
     if backend:
         parts.append(f"pre-process-backend={backend}")
+    if clf.ie_config:
+        parts.append(f'ie-config="{clf.ie_config}"')
     return " ".join(parts)
 
 
@@ -171,7 +182,8 @@ def build_pipeline(
         raise FileNotFoundError(f"Nie znaleziono lokalnego pliku wideo: {input_resolved}")
 
     cfg.validate_local(stage_override=stage)
-    gvadetect = build_gvadetect_element(cfg)
+    uses_system_memory = stage in ("classify", "strobe")
+    gvadetect = build_gvadetect_element(cfg, system_memory=uses_system_memory)
 
     if stage == "a":
         video_format = "BGRx"
@@ -197,7 +209,11 @@ def build_pipeline(
     elif stage in ("classify", "strobe"):
         gvatrack = build_gvatrack_element(cfg)
         use_classifier = bool(cfg.classifier.enabled)
-        gvaclassify_segment = f"queue ! {build_gvaclassify_element(cfg)} ! " if use_classifier else ""
+        gvaclassify_segment = (
+            f"queue ! {build_gvaclassify_element(cfg, system_memory=True)} ! "
+            if use_classifier
+            else ""
+        )
         strobe_node = build_strobe_gvapython_element(
             config_path=config_path,
             json_out=json_out,
@@ -258,7 +274,8 @@ def build_pipeline(
     output_resolved = output_mp4.expanduser().resolve()
     output_resolved.parent.mkdir(parents=True, exist_ok=True)
 
-    prefer_hw = cfg.vehicle_model.device.upper() == "GPU"
+    dev_upper = cfg.vehicle_model.device.upper()
+    prefer_hw = any(tok in dev_upper for tok in ("GPU", "NPU", "AUTO"))
     encoder, parser = encoder_override or pick_h264_encoder(prefer_hw=prefer_hw)
     parser_segment = f"{parser} ! " if parser else ""
 

@@ -95,6 +95,7 @@ class VehicleModelConfig:
     nireq: int = 4
     inference_interval: int = 1
     pre_process_backend: str | None = None
+    ie_config: str | None = None
 
     def validate_local(self) -> None:
         """Wymusza obecność lokalnych plików modelu (.xml i .bin) na dysku — zero chmury."""
@@ -157,6 +158,7 @@ class ClassifierModelConfig:
     positive_label: str = "emergency"
     track_ema_alpha: float = 0.45
     pre_process_backend: str | None = None
+    ie_config: str | None = None
 
     def validate_local(self) -> None:
         if not self.enabled:
@@ -293,6 +295,7 @@ def load_config(config_path: Path) -> PipelineConfig:
         nireq=int(vm.get("nireq", 4)),
         inference_interval=int(vm.get("inference_interval", 1)),
         pre_process_backend=vm.get("pre_process_backend"),
+        ie_config=vm.get("ie_config"),
     )
 
     trk_raw = raw.get("tracker") if isinstance(raw.get("tracker"), dict) else {}
@@ -315,6 +318,7 @@ def load_config(config_path: Path) -> PipelineConfig:
         positive_label=str(clf_raw.get("positive_label", "emergency")),
         track_ema_alpha=float(clf_raw.get("track_ema_alpha", 0.45)),
         pre_process_backend=clf_raw.get("pre_process_backend"),
+        ie_config=clf_raw.get("ie_config"),
     )
 
     st_raw = raw.get("strobe") if isinstance(raw.get("strobe"), dict) else {}
