@@ -202,7 +202,7 @@ class StrobeRuntimeConfig:
     min_box_px: int = 18
     window_seconds: float = 1.0
     hold_seconds: float = 0.75
-    unconfirmed_grace_seconds: float = 2.0
+    unconfirmed_grace_seconds: float = 1.0
     grace_min_confidence: float = 0.55
     min_strobe_hz: float = 2.2
     max_strobe_hz: float = 12.0
@@ -326,7 +326,7 @@ def load_config(config_path: Path) -> PipelineConfig:
         min_box_px=int(st_raw.get("min_box_px", 18)),
         window_seconds=float(st_raw.get("window_seconds", 1.0)),
         hold_seconds=float(st_raw.get("hold_seconds", 0.75)),
-        unconfirmed_grace_seconds=float(st_raw.get("unconfirmed_grace_seconds", 2.0)),
+        unconfirmed_grace_seconds=float(st_raw.get("unconfirmed_grace_seconds", 1.0)),
         grace_min_confidence=float(st_raw.get("grace_min_confidence", 0.55)),
         min_strobe_hz=float(st_raw.get("min_strobe_hz", 2.2)),
         max_strobe_hz=float(st_raw.get("max_strobe_hz", 12.0)),

@@ -270,11 +270,13 @@ def extract_delta_power_maps(
     # 1. Ciągła moc niebieskiego na dachu:
     #    - standardowe LED (V>=200, S>=125, b>r+30)
     #    - prześwietlone dzienne LED (V>=235, S>=80, b>r+45 — gdy słońce wypiera saturację dachu karetki)
-    #    Fałszywe znaki/kosze odrzuca wymóg >=5 przejść ON<->OFF + test gaśnięcia 3x3 + wycięcie boków 12%.
+    #    - głębokie niebieskie LED w cieniu / pod światło (V>=120, S>=165, b>r+65 — np. wóz w cieniu drzew)
+    #    Fałszywe znaki/auta odrzuca wymóg >=5 przejść ON<->OFF + test gaśnięcia 3x3 + wycięcie boków 12%.
     blue_excess = np.clip((b - (0.65 * g + 0.35 * r)) / 105.0, 0.0, 1.0)
     blue_valid = (b >= g) & (
         ((b > (r + 30.0)) & (v >= (200.0 / 255.0)) & (sat >= 125))
         | ((b > (r + 45.0)) & (v >= (235.0 / 255.0)) & (sat >= 80))
+        | ((b > (r + 65.0)) & (v >= (120.0 / 255.0)) & (sat >= 165))
     )
     blue_map = np.where(blue_valid, blue_excess * np.power(v, 1.35), 0.0).astype(np.float32)
     if float((blue_map > 0.15).mean()) > 0.14:
