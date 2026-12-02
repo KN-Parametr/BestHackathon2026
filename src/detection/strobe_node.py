@@ -151,19 +151,31 @@ def _draw_hud(
                 font_scale=0.42,
             )
 
+    confirmed_vehicles = [v for v in active_vehicles if (classify_only or v.strobe_confirmed)]
+    analyzing_vehicles = [v for v in active_vehicles if (not classify_only and not v.strobe_confirmed)]
+
     for v in active_vehicles:
         b = v.box_2d
-        box_bgr = (0, 210, 0) if classify_only else (0, 0, 255)
-        pill_bgr = (0, 150, 0) if classify_only else (0, 0, 210)
-        cv2.rectangle(view, (b.x_min, b.y_min), (b.x_max, b.y_max), _color_for(view, box_bgr), 3)
         cls_part = f" | CLS {int(v.classifier_score * 100)}%" if v.classifier_score is not None else ""
         hz_part = f" | {v.flash_hz:.1f} Hz" if v.flash_hz > 0.0 else ""
         if classify_only:
+            box_bgr = (0, 210, 0)
+            pill_bgr = (0, 150, 0)
+            thickness = 3
             label_txt = f"VERIFIED {v.vehicle_type.upper()} {int(v.confidence * 100)}%{cls_part}"
         elif v.strobe_confirmed:
+            box_bgr = (0, 0, 255)
+            pill_bgr = (0, 0, 210)
+            thickness = 3
             label_txt = f"ACTIVE {v.vehicle_type.upper()} {int(v.confidence * 100)}%{cls_part}{hz_part}"
         else:
-            label_txt = f"{v.vehicle_type.upper()} {int(v.confidence * 100)}%{cls_part}"
+            # Faza weryfikacji dachu przed potwierdzeniem migania: bursztynowa ramka ANALYZE (bez EMERGENCY ACTIVE)
+            box_bgr = (0, 195, 255)
+            pill_bgr = (0, 140, 215)
+            thickness = 2
+            label_txt = f"ANALYZE {int(v.confidence * 100)}%{cls_part}"
+
+        cv2.rectangle(view, (b.x_min, b.y_min), (b.x_max, b.y_max), _color_for(view, box_bgr), thickness)
         _draw_label_pill(
             view,
             label_txt,
@@ -175,26 +187,27 @@ def _draw_hud(
             thickness=2,
         )
 
-        # Cyjanowo-żółta ramka lightbar_box_2d (Stretch Goal)
+        # Cyjanowo-żółta ramka lightbar_box_2d (Stretch Goal) — etykieta pod belką jeśli blisko górnej krawędzi
         if v.lightbar_box_2d is not None:
             lb = v.lightbar_box_2d
             cv2.rectangle(
                 view, (lb.x_min, lb.y_min), (lb.x_max, lb.y_max), _color_for(view, (255, 230, 0)), 2
             )
+            lb_label_y = lb.y_max + 16 if (lb.y_min - b.y_min) < 26 else lb.y_min - 2
             _draw_label_pill(
                 view,
                 "LIGHTBAR",
                 lb.x_min,
-                lb.y_min - 2,
+                lb_label_y,
                 bg_bgr=(160, 120, 0),
                 fg_bgr=(255, 255, 255),
                 font_scale=0.40,
                 thickness=1,
             )
 
-    # Górny lewy baner statusu alarmowego
-    if active_vehicles:
-        banner = f"EMERGENCY ACTIVE ({len(active_vehicles)})"
+    # Górny lewy baner statusu: EMERGENCY ACTIVE dopiero po potwierdzeniu migania!
+    if confirmed_vehicles:
+        banner = f"EMERGENCY ACTIVE ({len(confirmed_vehicles)})"
         _draw_label_pill(
             view,
             banner,
@@ -203,6 +216,17 @@ def _draw_hud(
             bg_bgr=(0, 0, 220),
             fg_bgr=(255, 255, 255),
             font_scale=0.72,
+            thickness=2,
+        )
+    elif analyzing_vehicles:
+        _draw_label_pill(
+            view,
+            f"STATUS: ANALYZING ({len(analyzing_vehicles)})",
+            10,
+            32,
+            bg_bgr=(0, 140, 215),
+            fg_bgr=(255, 255, 255),
+            font_scale=0.62,
             thickness=2,
         )
     else:
@@ -393,6 +417,7 @@ class StrobePipelineNode:
                             box=Box2D(x1, y1, x2, y2),
                             classifier_score=cls_by_box.get(track.detection.box) if not held else None,
                             is_held=bool(held),
+                            raw_label=str(track.detection.label),
                         )
                     )
             else:

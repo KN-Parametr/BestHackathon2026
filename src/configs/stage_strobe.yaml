@@ -9,7 +9,7 @@ vehicle_model:
   xml: "/app/models/openvino/yolo11s-binary-best/FP16/yolo11s-binary-best.xml"
   labels: "/app/models/openvino/yolo11s-binary-best/FP16/labels.txt"
   device: "CPU"                # na sprzęcie Intela zmień na: "GPU" lub "AUTO"
-  threshold: 0.30              # próg YOLO (łatwy do zmiany flagą --threshold)
+  threshold: 0.45              # próg YOLO (łatwy do zmiany flagą --threshold)
   nireq: 4
   inference_interval: 1        # przy zmianie na 2 ustaw tracking_type: "short-term-imageless"
   pre_process_backend: null
@@ -50,8 +50,8 @@ strobe:
   min_box_px: 18
   window_seconds: 1.0
   hold_seconds: 0.75
-  unconfirmed_grace_seconds: 2.0   # okno weryfikacji bez migania (po 2.0 s bez błysków pojazd znika)
-  grace_min_confidence: 0.55       # minimalna pewność YOLO do wejścia w okno weryfikacji
+  unconfirmed_grace_seconds: 1.5   # faza ANALYZE (sprawdzanie dachu bez alarmu emergency_active; po 1.5 s bez błysków znika)
+  grace_min_confidence: 0.55       # minimalna pewność YOLO do wejścia w fazę ANALYZE
   min_strobe_hz: 2.2
   max_strobe_hz: 12.0
   fast_p2p_thresh: 0.30
