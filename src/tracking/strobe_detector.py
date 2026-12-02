@@ -48,6 +48,7 @@ class VehicleObservation:
     box: Box2D
     classifier_score: float | None = None  # p(emergency) w [0, 1] z gvaclassify (ResNet-18 / CNN)
     is_held: bool = False                  # True gdy ClassMemory podtrzymuje ostatni box po chwilowym zaniku detekcji
+    raw_label: str | None = None           # surowa klasa z YOLO przed pamięcią ClassMemory (chroni przed other_vehicle -> grace)
 
 
 @dataclass(frozen=True)
@@ -159,6 +160,7 @@ class _TrackState:
     vehicle_timeout_remaining: int = 0
     grace_granted: bool = False
     grace_conf_streak: int = 0
+    raw_other_streak: int = 0
     last_seen_frame: int = 0
     prev_box_w: int = 0
     last_box: Box2D | None = None
@@ -633,16 +635,20 @@ class StrobeDetector:
                     state.vehicle_timeout_remaining -= 1
                 continue
 
-            # Okno weryfikacji (grace period): pewny emergency_vehicle (>= grace_min_confidence
+            # Okno weryfikacji (grace period): pewny emergency_vehicle (surowe YOLO >= grace_min_confidence
             # przez min. grace_min_frames klatek, bez ucięcia przy krawędzi kadru) jest od razu
             # wykryty, a StrobeDetector ma unconfirmed_grace_seconds na potwierdzenie migania.
             just_granted_grace = False
+            raw_is_emergency = (
+                obs.raw_label is None or obs.raw_label in self.cfg.emergency_classes
+            )
             if (
                 self._grace_frames > 0
                 and not state.grace_granted
                 and not obs.is_held
                 and not edge_distorted
                 and obs.label in self.cfg.emergency_classes
+                and raw_is_emergency
                 and obs.confidence >= self.cfg.grace_min_confidence
                 and cls_ok_now
             ):
@@ -653,6 +659,16 @@ class StrobeDetector:
                     just_granted_grace = True
             elif not state.grace_granted and not obs.is_held:
                 state.grace_conf_streak = 0
+
+            # Wcześniejsze anulowanie niepotwierdzonego grace: jeśli nie wykryto migania,
+            # a surowe YOLO przez >= 5 kolejnych klatek pewnie (>= 0.70) mówi other_vehicle -> zgaś grace.
+            if not obs.is_held:
+                if not raw_is_emergency and obs.confidence >= 0.70:
+                    state.raw_other_streak += 1
+                    if state.hold_remaining == 0 and state.raw_other_streak >= 5:
+                        state.vehicle_timeout_remaining = 0
+                else:
+                    state.raw_other_streak = 0
 
             triggered_confirmed = False
             if not edge_distorted and not obs.is_held:

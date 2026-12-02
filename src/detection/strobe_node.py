@@ -393,6 +393,7 @@ class StrobePipelineNode:
                             box=Box2D(x1, y1, x2, y2),
                             classifier_score=cls_by_box.get(track.detection.box) if not held else None,
                             is_held=bool(held),
+                            raw_label=str(track.detection.label),
                         )
                     )
             else:
