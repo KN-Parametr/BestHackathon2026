@@ -1,0 +1,10 @@
+[
+  {"id":"kranj","split":"train","file":"On_the_Road-_Driving_through_Kranj.webm","author":"Renato Lozinšek","license":"https://creativecommons.org/licenses/by/3.0/"},
+  {"id":"cologne-night","split":"val","file":"Cars_Passing_by_at_Night.webm","author":"Maximilian Schönherr","license":"https://creativecommons.org/licenses/by-sa/4.0/"},
+  {"id":"korolyov","split":"train","local":"ambulance_clips/korolyov.mp4","file":"Suvorov_Street_(Korolyov).webm","author":"P.Fisxo","license":"https://creativecommons.org/licenses/by-sa/4.0/"},
+  {"id":"poznan","split":"train","local":"ambulance_clips/poznan.mp4","file":"Ambulance_responding_sirens,_in_Poznan_(2019).webm","author":"Kevin.B","license":"https://creativecommons.org/licenses/by-sa/4.0/"},
+  {"id":"edinburgh","split":"val","local":"ambulance_clips/edinburgh.mp4","file":"Ambulance_responding_sirens_in_Edinburgh_(2019).webm","author":"Kevin.B","license":"https://creativecommons.org/licenses/by-sa/4.0/"},
+  {"id":"dunedin","split":"test","local":"ambulance_clips/dunedin.mp4","file":"St_John_ambulance,_Dunedin,_New_Zealand.ogv","author":"Benchill","license":"https://creativecommons.org/licenses/by-sa/3.0/"},
+  {"id":"police-toronto","split":"test","local":"emergency_clips/police-toronto.mp4","file":"Toronto_Police_responding.webm","author":"Hillelfrei","license":"https://creativecommons.org/licenses/by-sa/4.0/"},
+  {"id":"fire-toronto","split":"test","local":"emergency_clips/fire-toronto.mp4","file":"Toronto_Fire_responding.webm","author":"Hillelfrei","license":"https://creativecommons.org/licenses/by-sa/4.0/"}
+]

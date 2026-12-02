@@ -95,12 +95,12 @@ def precision_options(precision):
     return {"half": precision == "FP16", "int8": precision == "INT8"}
 
 
-def class_names(names):
+def class_names(names, expected=CLASSES):
     if isinstance(names, dict):
         names = {int(key): value for key, value in names.items()}
         names = [names[index] for index in sorted(names)] if sorted(names) == list(range(len(names))) else None
-    if names != CLASSES:
-        raise ValueError(f"Expected ordered class names {CLASSES}, found {names}.")
+    if names != expected:
+        raise ValueError(f"Expected ordered class names {expected}, found {names}.")
     return names
 
 
@@ -119,7 +119,7 @@ def ir_size(folder):
     return xml, xml.stat().st_size + binary.stat().st_size
 
 
-def verify_ir(folder, shape, precision):
+def verify_ir(folder, shape, precision, expected=CLASSES):
     import numpy as np
     import openvino as ov
 
@@ -135,11 +135,11 @@ def verify_ir(folder, shape, precision):
     output = core.compile_model(model, "CPU")([np.zeros(shape, dtype=model.input().element_type.to_dtype())])
     if not output or any(not value.size or not np.isfinite(value).all() for value in output.values()):
         raise ValueError("OpenVINO CPU inference returned invalid output.")
-    class_names(yaml.safe_load((folder / "metadata.yaml").read_text(encoding="utf-8"))["names"])
+    class_names(yaml.safe_load((folder / "metadata.yaml").read_text(encoding="utf-8"))["names"], expected)
     return size
 
 
-def export_variant(snapshot, precision, workspace, shape, calibration=None):
+def export_variant(snapshot, precision, workspace, shape, calibration=None, *, expected_classes=CLASSES):
     from ultralytics import YOLO
     from ultralytics.cfg import DEFAULT_CFG_DICT
 
@@ -149,7 +149,7 @@ def export_variant(snapshot, precision, workspace, shape, calibration=None):
     model = YOLO(str(weights))
     if model.task != "detect":
         raise ValueError("The selected checkpoint is not a detection model.")
-    names = class_names(model.names)
+    names = class_names(model.names, expected_classes)
     options = {
         "format": "openvino", "imgsz": shape[-1], "batch": shape[0],
         "dynamic": False, "device": "cpu", "nms": False, **precision_options(precision),
@@ -163,7 +163,7 @@ def export_variant(snapshot, precision, workspace, shape, calibration=None):
     duration = time.monotonic() - start
     (folder / "labels.txt").write_text("\n".join(names) + "\n", encoding="utf-8")
     (folder / "model_config.yaml").write_text(yaml.safe_dump(model.model.yaml, sort_keys=False), encoding="utf-8")
-    size = verify_ir(folder, shape, precision)
+    size = verify_ir(folder, shape, precision, expected_classes)
     return folder, size, duration
 
 

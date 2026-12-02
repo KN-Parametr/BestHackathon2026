@@ -1,0 +1,34 @@
+baseline: models/trained/yolo11s-q8rlrb9r/weights/best.pt
+cnn: models/trained/cnn-binary-4qpez81w/best.pt
+resnet: models/trained/cnn-binary-resnet18-nl8d8w3l/best.pt
+generic: models/pretrained/yolo11s.pt
+dataset: dataset/processed/binary/data.yaml
+device: 0
+seed: 42
+sample_fps: 4
+candidate_confidence: 0.50
+ordinary_max_score: 0.15
+emergency_min_score: 0.85
+max_per_track: 4
+validation_confidence: 0.50
+max_recall_drop: 0.02
+train:
+  epochs: 12
+  batch: 8
+  imgsz: 640
+  workers: 4
+  patience: 5
+  optimizer: AdamW
+  lr0: 0.0003
+  amp: true
+  mosaic: 0.25
+  mixup: 0.0
+  plots: true
+ordinary_pool:
+  dataset: dataset/processed/yolo/data.yaml
+  ordinary_ratio: 2.0
+  screen_confidence: 0.40
+  screen_weights:
+    - fine_tuning/runs/pilot/training/weights/best.pt
+comparison_weights:
+  hard-negative-pilot: fine_tuning/runs/pilot/training/weights/best.pt

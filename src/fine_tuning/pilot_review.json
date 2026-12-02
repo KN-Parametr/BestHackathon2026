@@ -1,0 +1,59 @@
+[
+  {
+    "id": "kranj-00008785",
+    "source": "kranj",
+    "fingerprint": "cfc3e2e2c0e8d2e0",
+    "labels": [
+      0,
+      0
+    ]
+  },
+  {
+    "id": "kranj-00007537",
+    "source": "kranj",
+    "fingerprint": "cdc0c2b63068e884",
+    "labels": [
+      0,
+      0,
+      null
+    ]
+  },
+  {
+    "id": "kranj-00005393",
+    "source": "kranj",
+    "fingerprint": "ce6260f0b0f8fef4",
+    "labels": [
+      0,
+      0,
+      0
+    ]
+  },
+  {
+    "id": "kranj-00004697",
+    "source": "kranj",
+    "fingerprint": "ecf2723020a834b4",
+    "labels": [
+      0,
+      0
+    ]
+  },
+  {
+    "id": "kranj-00005369",
+    "source": "kranj",
+    "fingerprint": "cc6662705078fcb4",
+    "labels": [
+      0,
+      0,
+      0,
+      0
+    ]
+  },
+  {
+    "id": "kranj-00004177",
+    "source": "kranj",
+    "fingerprint": "c0c040b030e0e0a0",
+    "labels": [
+      0
+    ]
+  }
+]

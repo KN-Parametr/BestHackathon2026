@@ -7,3 +7,4 @@ models/trained/
 models/openvino/
 results/optimization/
 results/yolo_cnn/
+fine_tuning/runs/
