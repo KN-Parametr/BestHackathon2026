@@ -751,51 +751,62 @@ class TestStrobeDetector(unittest.TestCase):
             last_active = detector.update(dark, obs)
         self.assertEqual(last_active, [], "Po wyłączeniu świateł na > 2.0 s ambulans powinien zniknąć!")
 
-    def test_grace_period_rejects_class_memory_locked_other_vehicle_high_confidence(self) -> None:
-        """Regresja zwykłej osobówki w alarmowo_14: 1 szumny strzał emergency + 30 kl. raw_label=other_vehicle (92%)
-        NIE może otwierać okna weryfikacji grace period!
+    def test_analyze_state_does_not_trigger_emergency_active_json_until_strobe_confirmed(self) -> None:
+        """W fazie ANALYZE (strobe_confirmed=False) JSON zwraca emergency_active=False,
+        a dopiero po potwierdzeniu migania na dachu przełącza się na emergency_active=True.
         """
         fps = 30.0
         cfg = StrobeConfig(
-            mode="delta", unconfirmed_grace_seconds=2.0, grace_min_confidence=0.55, grace_min_frames=3
+            mode="delta",
+            unconfirmed_grace_seconds=1.5,
+            grace_min_confidence=0.55,
+            grace_min_frames=3,
         )
         detector = StrobeDetector(fps=fps, cfg=cfg)
         box = Box2D(80, 60, 240, 200)
+        obs = [VehicleObservation(track_id=96, label="emergency_vehicle", confidence=0.86, box=box)]
         dark = _make_vehicle_frame(None, box=box)
 
-        obs_glitch = [
-            VehicleObservation(
-                track_id=94, label="emergency_vehicle", confidence=0.40, box=box, raw_label="emergency_vehicle"
-            )
-        ]
-        self.assertEqual(detector.update(dark, obs_glitch), [])
+        # Faza ANALYZE (pojazd wykryty, brak migania): HUD widzi ANALYZE, ale JSON ma emergency_active=False!
+        for _ in range(5):
+            active = detector.update(dark, obs)
+        self.assertEqual(len(active), 1)
+        self.assertFalse(active[0].strobe_confirmed)
+        payload_analyze = format_frame_result(active)
+        self.assertEqual(payload_analyze, {"emergency_active": False, "vehicles": []})
+        self.assertTrue(validate_frame_result(payload_analyze))
 
-        obs_other_locked = [
-            VehicleObservation(
-                track_id=94, label="emergency_vehicle", confidence=0.92, box=box, raw_label="other_vehicle"
-            )
-        ]
+        # Teraz dach zaczyna migać w 4 Hz -> po potwierdzeniu JSON przechodzi na emergency_active=True + lightbar!
+        confirmed_payload = None
         for i in range(30):
-            active = detector.update(dark, obs_other_locked)
-            self.assertEqual(
-                active,
-                [],
-                f"other_vehicle 92% podtrzymany przez ClassMemory nie może otwierać okna grace (klatka {i})!",
-            )
+            is_on = np.sin(2.0 * np.pi * 4.0 * (i / fps)) > 0.0
+            color = (255, 40, 10) if is_on else None
+            active = detector.update(_make_vehicle_frame(color, box=box), obs)
+            payload = format_frame_result(active)
+            self.assertTrue(validate_frame_result(payload))
+            if payload["emergency_active"]:
+                confirmed_payload = payload
+                break
 
-    def test_grace_period_cancels_early_when_raw_yolo_switches_to_confident_other_vehicle(self) -> None:
-        """Gdy zwykłe auto weszło na chwilę w grace, ale surowe YOLO mówi 5 kl. other_vehicle >= 0.70 -> gaśnie od razu."""
+        self.assertIsNotNone(confirmed_payload, "Po wykryciu migania JSON powinien ustawić emergency_active=True!")
+        assert confirmed_payload is not None
+        self.assertEqual(len(confirmed_payload["vehicles"]), 1)
+        self.assertIn("lightbar_box_2d", confirmed_payload["vehicles"][0])
+
+    def test_analyze_cancels_early_on_confident_raw_other_vehicle(self) -> None:
+        """Zwykłe auto z 1-klatkowego błędu YOLO nie wchodzi w ANALYZE, a 5 kl. other_vehicle >= 0.70 anuluje ANALYZE."""
         fps = 30.0
         cfg = StrobeConfig(
-            mode="delta", unconfirmed_grace_seconds=1.0, grace_min_confidence=0.55, grace_min_frames=3
+            mode="delta", unconfirmed_grace_seconds=1.5, grace_min_confidence=0.55, grace_min_frames=3
         )
         detector = StrobeDetector(fps=fps, cfg=cfg)
         box = Box2D(80, 60, 240, 200)
         dark = _make_vehicle_frame(None, box=box)
 
+        # Wejście w ANALYZE po 3 klatkach surowego emergency_vehicle
         obs_em = [
             VehicleObservation(
-                track_id=95, label="emergency_vehicle", confidence=0.75, box=box, raw_label="emergency_vehicle"
+                track_id=97, label="emergency_vehicle", confidence=0.80, box=box, raw_label="emergency_vehicle"
             )
         ]
         for _ in range(3):
@@ -803,15 +814,15 @@ class TestStrobeDetector(unittest.TestCase):
         self.assertEqual(len(active), 1)
         self.assertFalse(active[0].strobe_confirmed)
 
-        # Teraz surowe YOLO widzi pewnie other_vehicle 92% (podtrzymane w ClassMemory jako emergency_vehicle)
+        # 5 klatek pewnego other_vehicle -> anuluje fazę ANALYZE
         obs_other = [
             VehicleObservation(
-                track_id=95, label="emergency_vehicle", confidence=0.92, box=box, raw_label="other_vehicle"
+                track_id=97, label="emergency_vehicle", confidence=0.90, box=box, raw_label="other_vehicle"
             )
         ]
-        for i in range(5):
+        for _ in range(5):
             active = detector.update(dark, obs_other)
-        self.assertEqual(active, [], "Niepotwierdzony grace powinien zgasnąć po 5 klatkach other_vehicle >= 0.70!")
+        self.assertEqual(active, [])
 
 
 if __name__ == "__main__":

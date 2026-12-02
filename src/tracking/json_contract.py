@@ -16,13 +16,17 @@ def format_frame_result(
 ) -> dict[str, Any]:
     """Tworzy słownik wyniku dla pojedynczej klatki zgodny z kartka2.jpeg i frontend/contract.ts.
 
-    Gwarancja kontraktu: gdy emergency_active == False, lista vehicles jest ZAWSZE pusta [].
+    Gwarancja kontraktu:
+      - pojazdy w stanie wstępnej analizy dachu (strobe_confirmed=False / ANALYZE) NIE wywołują
+        alarmu emergency_active; dopiero potwierdzone miganie awansuje pojazd do emergency_active=True,
+      - gdy emergency_active == False, lista vehicles jest ZAWSZE pusta [].
     """
-    if not active_vehicles:
+    confirmed_vehicles = [v for v in active_vehicles if v.strobe_confirmed]
+    if not confirmed_vehicles:
         return {"emergency_active": False, "vehicles": []}
 
     vehicles_out: list[dict[str, Any]] = []
-    for v in active_vehicles:
+    for v in confirmed_vehicles:
         conf = max(0.0, min(1.0, round(float(v.confidence), 4)))
         entry: dict[str, Any] = {
             "confidence": conf,

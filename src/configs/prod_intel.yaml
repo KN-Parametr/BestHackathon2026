@@ -48,8 +48,8 @@ strobe:
   min_box_px: 18
   window_seconds: 1.0
   hold_seconds: 0.75
-  unconfirmed_grace_seconds: 1.0   # okno weryfikacji bez migania (po 1.0 s bez błysków pojazd znika)
-  grace_min_confidence: 0.55       # minimalna pewność YOLO do wejścia w okno weryfikacji
+  unconfirmed_grace_seconds: 1.5   # faza ANALYZE (sprawdzanie dachu bez alarmu emergency_active; po 1.5 s bez błysków znika)
+  grace_min_confidence: 0.55       # minimalna pewność YOLO do wejścia w fazę ANALYZE
   min_strobe_hz: 2.2
   max_strobe_hz: 12.0
   fast_p2p_thresh: 0.30

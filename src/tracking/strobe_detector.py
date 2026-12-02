@@ -48,7 +48,7 @@ class VehicleObservation:
     box: Box2D
     classifier_score: float | None = None  # p(emergency) w [0, 1] z gvaclassify (ResNet-18 / CNN)
     is_held: bool = False                  # True gdy ClassMemory podtrzymuje ostatni box po chwilowym zaniku detekcji
-    raw_label: str | None = None           # surowa klasa z YOLO przed pamięcią ClassMemory (chroni przed other_vehicle -> grace)
+    raw_label: str | None = None           # surowa klasa z YOLO przed pamięcią ClassMemory
 
 
 @dataclass(frozen=True)
@@ -635,9 +635,9 @@ class StrobeDetector:
                     state.vehicle_timeout_remaining -= 1
                 continue
 
-            # Okno weryfikacji (grace period): pewny emergency_vehicle (surowe YOLO >= grace_min_confidence
-            # przez min. grace_min_frames klatek, bez ucięcia przy krawędzi kadru) jest od razu
-            # wykryty, a StrobeDetector ma unconfirmed_grace_seconds na potwierdzenie migania.
+            # Faza wstępnej analizy (ANALYZE): pewny emergency_vehicle (surowe YOLO >= grace_min_confidence
+            # przez min. grace_min_frames klatek, bez ucięcia przy krawędzi kadru) wchodzi w stan ANALYZE
+            # (bez wywoływania emergency_active w JSON), a StrobeDetector weryfikuje miganie na dachu.
             just_granted_grace = False
             raw_is_emergency = (
                 obs.raw_label is None or obs.raw_label in self.cfg.emergency_classes
@@ -660,8 +660,8 @@ class StrobeDetector:
             elif not state.grace_granted and not obs.is_held:
                 state.grace_conf_streak = 0
 
-            # Wcześniejsze anulowanie niepotwierdzonego grace: jeśli nie wykryto migania,
-            # a surowe YOLO przez >= 5 kolejnych klatek pewnie (>= 0.70) mówi other_vehicle -> zgaś grace.
+            # Wcześniejsze anulowanie fazy ANALYZE: jeśli miganie nie zostało potwierdzone,
+            # a surowe YOLO przez >= 5 kolejnych klatek pewnie (>= 0.70) widzi other_vehicle -> zgaś ANALYZE.
             if not obs.is_held:
                 if not raw_is_emergency and obs.confidence >= 0.70:
                     state.raw_other_streak += 1

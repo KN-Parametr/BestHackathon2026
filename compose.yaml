@@ -1,5 +1,67 @@
 services:
+  frontend:
+    build:
+      context: ./frontend
+    ports:
+      - "${FRONTEND_PORT:-8080}:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: unless-stopped
+
+  backend:
+    build:
+      context: ./backend
+    # DL Streamer images are amd64 only. On Apple Silicon this runs under emulation
+    # (functional check only, slow).
+    platform: linux/amd64
+    # Port 8000 is NOT published: the frontend (nginx) proxies /api/ to it.
+    # For debugging, uncomment:
+    # ports:
+    #   - "127.0.0.1:8000:8000"
+    environment:
+      PIPELINE_ADAPTER: ${PIPELINE_ADAPTER:-dlstreamer}
+      PIPELINE_SRC_PATH: /app
+      # Default is CPU. Use /app/configs/prod_intel.yaml for iGPU/NPU (see compose comments below).
+      PIPELINE_CONFIG: ${PIPELINE_CONFIG:-/app/configs/stage_strobe.yaml}
+      UPLOAD_DIR: /data/uploads
+      MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-2048}
+      JPEG_QUALITY: ${JPEG_QUALITY:-80}
+      QUEUE_SIZE: ${QUEUE_SIZE:-4}
+    volumes:
+      # Pipeline code, configs AND model weights. src/models/openvino/... is inside ./src, so the
+      # models you copy to the host are visible at /app/models/openvino/..., matching src/configs/*.yaml.
+      # Read-only: nothing is baked into the image and the pipeline writes nothing under /app.
+      - ./src:/app:ro
+      - uploads:/data/uploads
+      - ./outputs:/outputs
+    # Opt-in Intel devices. Uncomment on a host that has them (do not enable on a laptop without them,
+    # compose fails if a device node is missing).
+    # iGPU:
+    # devices:
+    #   - /dev/dri:/dev/dri
+    # NPU:
+    #   - /dev/accel:/dev/accel      (add under the same `devices:` list)
+    # group_add:
+    #   - render
+    #   - video
+    #   (if names do not resolve in the image, use numeric GIDs: `getent group render video`)
+    healthcheck:
+      test:
+        - CMD
+        - python3
+        - -c
+        - "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=4).status == 200 else 1)"
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+    restart: unless-stopped
+
+  # Dataset / training / export tooling (NVIDIA GPU). Not started by `docker compose up`.
+  # Run with: docker compose run --rm trainer <command>
   trainer:
+    profiles: [train]
     build:
       context: ./src
     volumes:
@@ -7,7 +69,9 @@ services:
     gpus: all
     shm_size: 8gb
 
+  # Interactive DL Streamer dev shell. Start with: docker compose --profile dev run --rm dlstreamer
   dlstreamer:
+    profiles: [dev]
     image: intel/dlstreamer:latest
     working_dir: /app
     environment:
@@ -17,7 +81,7 @@ services:
       - ./src:/app
       - ./data:/data
       - ./outputs:/outputs
-    # Na platformie Intela odkomentowac sekcję dla iGPU / NPU:
+    # On Intel hardware uncomment for iGPU / NPU:
     # devices:
     #   - /dev/dri:/dev/dri
     #   - /dev/accel:/dev/accel
@@ -25,3 +89,5 @@ services:
     tty: true
     command: ["bash"]
 
+volumes:
+  uploads:
