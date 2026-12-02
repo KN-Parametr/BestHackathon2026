@@ -101,7 +101,7 @@ def parse_args() -> argparse.Namespace:
         "--grace-seconds",
         type=float,
         default=None,
-        help="Okno weryfikacji (s) dla emergency_vehicle zanim zostanie odrzucony bez migania (0=wył., dom. 2.0)",
+        help="Okno weryfikacji (s) dla emergency_vehicle zanim zostanie odrzucony bez migania (0=wył., dom. 1.0)",
     )
     parser.add_argument(
         "--grace-min-conf",

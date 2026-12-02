@@ -114,7 +114,7 @@ def build_strobe_gvapython_element(
     strobe_mode: str = "delta",
     enable_white_flash: bool = False,
     class_memory_enabled: bool = True,
-    unconfirmed_grace_seconds: float = 2.0,
+    unconfirmed_grace_seconds: float = 1.0,
     grace_min_confidence: float = 0.55,
 ) -> str:
     """Buduje element gvapython wywołujący StrobePipelineNode (ClassMemory + Δ-power/HSV/FFT + NMS + JSON)."""
