@@ -156,8 +156,15 @@ def build_pipeline(
     stage_override: str | None = None,
     encoder_override: tuple[str, str] | None = None,
     stage_a_overlay: dict | None = None,
+    jpeg_stream_out: Path | None = None,
+    jpeg_quality: int = 80,
 ) -> str:
-    """Tworzy kompletny łańcuch potoku Intel DL Streamer dla wybranego etapu ('a', 'classify' lub 'strobe')."""
+    """Tworzy kompletny łańcuch potoku Intel DL Streamer dla wybranego etapu ('a', 'classify' lub 'strobe').
+
+    Gdy ``jpeg_stream_out`` jest ustawione (zwykle named pipe/FIFO), adnotowane klatki (z HUD)
+    są dodatkowo kodowane do ciągłego strumienia JPEG (konkatenacja klatek) zapisywanego do tej ścieżki.
+    Dla ``None`` wynik jest identyczny jak dotychczas.
+    """
     stage = (stage_override or cfg.stage).lower()
     input_resolved = input_mp4.expanduser().resolve()
     if not input_resolved.is_file():
@@ -224,10 +231,27 @@ def build_pipeline(
     else:
         raise ValueError(f"Nieobsługiwany stage: {stage}")
 
+    jpeg_branch = None
+    if jpeg_stream_out is not None:
+        if not 1 <= int(jpeg_quality) <= 100:
+            raise ValueError(f"jpeg_quality musi być z przedziału [1, 100], podano: {jpeg_quality}")
+        jpeg_branch = (
+            f"queue ! videoconvert ! jpegenc quality={int(jpeg_quality)} ! "
+            f'filesink location="{jpeg_stream_out}" sync=false buffer-mode=unbuffered'
+        )
+        if output_mp4 is None and not display:
+            return f"{core} ! {jpeg_branch}"
+
     if benchmark or (output_mp4 is None and not display):
         return f"{core} ! fakesink sync=false"
 
     if display and output_mp4 is None:
+        if jpeg_branch:
+            return (
+                f"{core} ! tee name=t "
+                f"t. ! {jpeg_branch} "
+                f"t. ! queue ! videoconvert ! autovideosink sync=false"
+            )
         return f"{core} ! videoconvert ! autovideosink sync=false"
 
     assert output_mp4 is not None
@@ -244,12 +268,10 @@ def build_pipeline(
         f'filesink location="{output_resolved}"'
     )
 
-    if display:
-        return (
-            f"{core} ! tee name=t "
-            f"t. ! {file_branch} "
-            f"t. ! queue ! videoconvert ! autovideosink sync=false"
-        )
+    if display or jpeg_branch:
+        extra = "t. ! queue ! videoconvert ! autovideosink sync=false" if display else ""
+        jpeg_part = f"t. ! {jpeg_branch} " if jpeg_branch else ""
+        return f"{core} ! tee name=t t. ! {file_branch} {jpeg_part}{extra}".rstrip()
 
     return f"{core} ! {file_branch}"
 

@@ -1,0 +1,8 @@
+# Runtime-only pins for the Docker image (Python 3.12, intel/dlstreamer base).
+# Same versions as requirements.txt, minus what the base image already provides or the app does not
+# need at runtime: numpy and cv2 come from the image (do NOT reinstall them), pytest/httpx are test-only.
+fastapi==0.165.0
+uvicorn[standard]==0.55.0
+python-multipart==0.0.34
+pydantic==2.14.4
+pydantic-settings==2.16.3

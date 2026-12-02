@@ -1,5 +1,75 @@
 # HackathonBest2026
 
+## Run the demo
+
+Prerequisites: Docker with Compose v2 on an x86-64 Intel host (CPU is enough;
+iGPU/NPU optional). On Apple Silicon the backend runs under amd64 emulation,
+which is only good for a functional check. Model weights are not in git.
+
+1. **Models.** The configs expect OpenVINO IR at
+   `src/models/openvino/yolo11s-binary-best/FP16/` with the files
+   `yolo11s-binary-best.xml`, `yolo11s-binary-best.bin` and `labels.txt`
+   (class `emergency_vehicle`). Copy them from the USB drive, or export from
+   `src/models/pt/yolo11s-binary-best.pt`. The export script writes
+   `<name>_fp16.xml/.bin` and `<name>_labels.txt` into `--out-dir`, so export
+   and rename as below (run from the repository root; the trainer needs an
+   NVIDIA GPU, otherwise run the script on any machine with `ultralytics` and
+   `openvino` installed from inside `src/`):
+
+   ```bash
+   docker compose run --rm trainer python scripts/export_to_openvino.py \
+     --weights models/pt/yolo11s-binary-best.pt \
+     --out-dir models/openvino/yolo11s-binary-best/FP16 --imgsz 640
+   cd src/models/openvino/yolo11s-binary-best/FP16
+   mv yolo11s-binary-best_fp16.xml yolo11s-binary-best.xml
+   mv yolo11s-binary-best_fp16.bin yolo11s-binary-best.bin
+   mv yolo11s-binary-best_labels.txt labels.txt
+   ```
+
+   `./src` is mounted read-only into the backend at `/app`, so anything under
+   `src/models/` is picked up without rebuilding. Weights are never baked into
+   images.
+2. **Configure (optional).** `cp -n .env.example .env` and adjust.
+3. **Start.**
+
+   ```bash
+   docker compose up --build
+   ```
+
+   The frontend starts after the backend reports healthy (`GET /health`).
+4. **Open** <http://localhost:8080>, upload an MP4 and press *Start analyzing*.
+   Uploads live in the `uploads` volume, outputs in `./outputs`.
+
+### iGPU / NPU
+
+The default config (`/app/configs/stage_strobe.yaml`) runs on CPU. For Intel
+iGPU or NPU:
+
+1. In `compose.yaml`, uncomment the `devices:` (`/dev/dri`, and `/dev/accel`
+   for the NPU) and `group_add:` (`render`, `video`) lines of the `backend`
+   service. Only do this on a host where these device nodes exist
+   (`ls /dev/dri /dev/accel`).
+2. Set `PIPELINE_CONFIG=/app/configs/prod_intel.yaml` in `.env` (it selects
+   `GPU` for YOLO; the classifier there is disabled and targets `NPU` when
+   enabled).
+3. `docker compose up --build`.
+
+Device access was not tested in this repository without Intel hardware.
+
+### Troubleshooting
+
+- `docker compose logs backend` shows model errors; a missing `.xml`/`labels.txt`
+  means step 1 was not completed.
+- Backend stays unhealthy: the first start can take up to about a minute;
+  to reach it directly publish port 8000 (commented `ports:` in `compose.yaml`).
+- `no such file or directory: /dev/dri`: the device mapping is enabled on a
+  host without that device. Comment it out.
+- Permission denied on `/dev/dri`: use the numeric GIDs from
+  `getent group render video` in `group_add`.
+- Large uploads: nginx allows 2 GB; the backend limit is `MAX_UPLOAD_MB`.
+- Other services: `trainer` (profile `train`) and `dlstreamer` (profile `dev`)
+  are not started by `docker compose up`.
+
 ## Download datasets
 
 Run these commands from the repository root, next to `compose.yaml`.
