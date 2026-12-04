@@ -59,6 +59,7 @@ outputs/
 runs/
 src/models/ov/
 *.mp4
+!/docs/media/edinburgh-demo.mp4
 *.avi
 *.mkv
 *.pt

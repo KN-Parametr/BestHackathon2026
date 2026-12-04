@@ -1,60 +1,66 @@
-# HackathonBest2026
+# Emergency Vehicle Detection
 
-## Run the demo
+**BEST Hackathon 2026 · Intel Edge AI Challenge**
 
-Prerequisites: Docker with Compose v2 on an x86-64 Intel host (CPU is enough;
-iGPU/NPU optional). On Apple Silicon the backend runs under amd64 emulation,
-which is only good for a functional check. Model weights are not in git.
+This prototype, built during the BEST hackathon, identifies emergency vehicles in road footage and analyzes visible flashing lights. Upload an MP4 to the web app to watch the original video alongside the annotated stream.
 
-1. **Models.** The configs expect OpenVINO IR at
-   `src/models/openvino/yolo11s-binary-best/FP16/` with the files
-   `yolo11s-binary-best.xml`, `yolo11s-binary-best.bin` and `labels.txt`
-   (class `emergency_vehicle`). Copy them from the USB drive, or export from
-   `src/models/pt/yolo11s-binary-best.pt`. The export script writes
-   `<name>_fp16.xml/.bin` and `<name>_labels.txt` into `--out-dir`, so export
-   and rename as below (run from the repository root; the trainer needs an
-   NVIDIA GPU, otherwise run the script on any machine with `ultralytics` and
-   `openvino` installed from inside `src/`):
+[Demo](#demo) · [Quick start](#quick-start) · [Technology](#technology) · [Datasets](#datasets) · [Training](#training)
 
-   ```bash
-   docker compose run --rm trainer python scripts/export_to_openvino.py \
-     --weights models/pt/yolo11s-binary-best.pt \
-     --out-dir models/openvino/yolo11s-binary-best/FP16 --imgsz 640
-   cd src/models/openvino/yolo11s-binary-best/FP16
-   mv yolo11s-binary-best_fp16.xml yolo11s-binary-best.xml
-   mv yolo11s-binary-best_fp16.bin yolo11s-binary-best.bin
-   mv yolo11s-binary-best_labels.txt labels.txt
+## Demo
+
+[![Edinburgh detection showing the ambulance box and the lightbar region](docs/media/edinburgh-detection.jpg)](docs/media/edinburgh-demo.mp4)
+
+**Edinburgh, Scotland.** The red box marks the ambulance. The cyan box highlights the lightbar region used to analyze flashes.
+
+[Watch or download the annotated Edinburgh demo (MP4, 11 seconds)](docs/media/edinburgh-demo.mp4)
+
+![Poznań detection showing an ambulance in red and an ordinary vehicle in green](docs/media/poznan-detection.jpg)
+
+**Poznań, Poland.** A separate YOLO experiment shows how the class-memory overlay distinguishes the ambulance from another vehicle in the scene.
+
+The demo video and stills are adaptations of Kevin.B’s footage. Changes include resizing, adding detection overlays, removing audio from the Edinburgh clip, and extracting stills. The media in `docs/media/` are distributed under CC BY-SA 4.0. [Edinburgh source](https://commons.wikimedia.org/wiki/File:Ambulance_responding_sirens_in_Edinburgh_(2019).webm) · [Poznań source](https://commons.wikimedia.org/wiki/File:Ambulance_responding_sirens,_in_Poznan_(2019).webm) · [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/)
+
+## Quick start
+
+Run commands from the repository root. The full demo requires Docker with Compose v2 and an x86-64 host. The default pipeline runs on CPU. Apple Silicon uses amd64 emulation for the backend and is suitable for a functional check.
+
+1. **Install the model.** Copy the team’s OpenVINO FP16 model artifacts into the directory below. Model weights are provided separately from Git.
+
+   ```text
+   src/models/openvino/yolo11s-binary-best/FP16/
+   ├── yolo11s-binary-best.xml
+   ├── yolo11s-binary-best.bin
+   └── labels.txt
    ```
 
-   `./src` is mounted read-only into the backend at `/app`, so anything under
-   `src/models/` is picked up without rebuilding. Weights are never baked into
-   images.
-2. **Configure (optional).** `cp -n .env.example .env` and adjust.
-3. **Start.**
+   If you have the team’s `yolo11s-binary-best.pt` checkpoint, put it in `src/models/pt/` and export it with the trainer. The Compose trainer requests an NVIDIA GPU. For a local CPU export, install Ultralytics and OpenVINO, enter `src/`, and run the same Python command directly.
+
+   ```bash
+   docker compose run --build --rm trainer python scripts/export_to_openvino.py \
+     --weights models/pt/yolo11s-binary-best.pt \
+     --out-dir models/openvino/yolo11s-binary-best/FP16 --imgsz 640 --canonical-names
+   ```
+
+2. **Start the app.**
 
    ```bash
    docker compose up --build
    ```
 
-   The frontend starts after the backend reports healthy (`GET /health`).
-4. **Open** <http://localhost:8080>, upload an MP4 and press *Start analyzing*.
-   Uploads live in the `uploads` volume, outputs in `./outputs`.
+3. **Analyze a video.** Open <http://localhost:8080>, upload a source MP4, and press **Start analyzing**. The app streams the processed frames and detection metadata as the video is analyzed.
 
-### iGPU / NPU
+For an interface and upload check without model weights, use `PIPELINE_ADAPTER=passthrough docker compose up --build`. Passthrough streams the source frames without detections.
 
-The default config (`/app/configs/stage_strobe.yaml`) runs on CPU. For Intel
-iGPU or NPU:
+### Intel iGPU
 
-1. In `compose.yaml`, uncomment the `devices:` (`/dev/dri`, and `/dev/accel`
-   for the NPU) and `group_add:` (`render`, `video`) lines of the `backend`
-   service. Only do this on a host where these device nodes exist
-   (`ls /dev/dri /dev/accel`).
-2. Set `PIPELINE_CONFIG=/app/configs/prod_intel.yaml` in `.env` (it selects
-   `GPU` for YOLO; the classifier there is disabled and targets `NPU` when
-   enabled).
+To run YOLO on an Intel iGPU:
+
+1. In `compose.yaml`, enable the `/dev/dri` device mapping and the
+   `render` and `video` groups for the backend.
+2. Set `PIPELINE_CONFIG=/app/configs/prod_intel.yaml` in `.env`. This profile
+   runs YOLO on the iGPU and leaves the optional CNN verifier disabled. If you
+   enable the verifier on the NPU, also map `/dev/accel`.
 3. `docker compose up --build`.
-
-Device access was not tested in this repository without Intel hardware.
 
 ### Troubleshooting
 
@@ -70,9 +76,31 @@ Device access was not tested in this repository without Intel hardware.
 - Other services: `trainer` (profile `train`) and `dlstreamer` (profile `dev`)
   are not started by `docker compose up`.
 
-## Download datasets
+## Technology
 
-Run these commands from the repository root, next to `compose.yaml`.
+| Layer | Technologies | Responsibilities |
+| --- | --- | --- |
+| Web app | React, TypeScript, Vite, Tailwind CSS | MP4 upload, side-by-side video, detection overlay |
+| API | Python, FastAPI, WebSockets, nginx | Upload storage, analysis sessions, JPEG frames and JSON events |
+| Video inference | GStreamer, Intel DL Streamer, OpenVINO, YOLO11s | Decode video, classify vehicles, track objects and run CPU inference by default |
+| Temporal analysis | Class memory, light intensity analysis | Stabilize track labels and look for periodic flashes in the vehicle’s roof region |
+| Training and optimization | Ultralytics, PyTorch, torchvision, OpenVINO, NNCF | Train YOLO and optional CNN verifiers, export FP16 and calibrate INT8 |
+
+The default [pipeline configuration](src/configs/stage_strobe.yaml) uses the binary classes `other_vehicle` and `emergency_vehicle`. The strobe stage analyzes blue and red light changes on candidate vehicles. The optional CNN cascade can filter YOLO candidates using cropped vehicle regions. The [backend reference](backend/README.md) documents the API and streaming contract.
+
+## Datasets
+
+| Dataset | Version | Role |
+| --- | --- | --- |
+| [EVdet](https://github.com/PeterLoukas/Autonomous-Vehicle-Detection) | Git LFS | Primary source, including ordinary vehicles |
+| Shikha Emergency Vehicle | Roboflow v2 | Additional labeled examples for vehicle detection |
+| IDK Emergency Vehicles | Roboflow v12 | Additional examples with explicit class mapping during preparation |
+| Detection Cars | Roboflow v4 | Ambulance, police and fire truck annotations; opt-in for balanced training |
+
+### Download datasets
+
+Run these commands from the repository root, next to `compose.yaml`. The
+Compose examples use the trainer with NVIDIA GPU access.
 
 1. Create a local file named `.env` with `cp -n .env.example .env`.
 2. Open `.env` and paste your private Roboflow API key immediately after
@@ -92,7 +120,11 @@ Completed datasets are saved under `src/dataset/raw/` on the host. Rerunning the
 script verifies the local files and skips intact downloads. Interrupted downloads
 can be retried with the same command.
 
-## Check and prepare datasets
+For download only on a host without CUDA, install Git LFS and `tqdm` in a
+local Python environment, then run `python3 src/dataset/download_dataset.py`.
+For Roboflow, provide `ROBOFLOW_API_KEY` in that process's environment.
+
+### Check and prepare datasets
 
 Run these commands from the repository root:
 
@@ -118,7 +150,9 @@ validation, then train. Existing split assignments and bounding-box coordinates
 are preserved. Images with missing labels or unmapped classes (such as IDK's
 `Siren_On`) are skipped. Explicitly empty label files are kept.
 
-## Prepare and train the balanced variants
+## Training
+
+### Prepare and train the balanced variants
 
 Prepare either variant after downloading EVdet and any desired Roboflow sources.
 
@@ -146,7 +180,7 @@ the source may have missed other vehicles. EVdet remains the primary source
 for ordinary vehicles. Original files and existing outputs are preserved.
 Use `--output PATH` to prepare a new revision.
 
-After downloading the pretrained weights as below, run the corresponding YOLO
+After [downloading the pretrained weights](#download-models-and-fine-tune-yolo), run the corresponding YOLO
 training command and choose a model:
 
 ```bash
@@ -157,7 +191,7 @@ docker compose run --rm trainer python training/train_yolo.py --data dataset/pro
 Add `--smoke-test` and omit `--epochs 50` for a one-epoch check. The legacy
 `dataset/processed/yolo/data.yaml` remains the default for existing workflows.
 
-## Prepare CNN ROI datasets
+### Prepare CNN ROI datasets
 
 Run from the repository root after preparing a four-class YOLO dataset:
 
@@ -192,7 +226,7 @@ and return NumPy views clipped to the image. Run their unit tests with:
 docker compose run --rm trainer python -m pytest detection/test_roi.py
 ```
 
-## Download models and fine-tune YOLO
+### Download models and fine-tune YOLO
 
 From the repository root, use the trainer with access to an NVIDIA CUDA GPU:
 
@@ -225,7 +259,7 @@ Resume restores the optimizer state and saved training schedule. Supported
 overrides are `--device`, `--batch`, `--imgsz`, `--workers`, `--patience`,
 and `--plots` / `--no-plots`.
 
-## Train and evaluate the YOLO + CNN cascade
+### Train and evaluate the YOLO + CNN cascade
 
 Prepare `cnn_binary` using the ROI instructions above. From the repository
 root, train the CNN on ROI crops:
@@ -249,13 +283,13 @@ validation. It prints the `best.pt` path and writes `history.json` in the same
 run directory. For a short check, use `--epochs 1 --limit-per-class 32`.
 The CNN uses aspect-preserving 128×128 input with padding by default.
 
-The comparison below selects the newest CNN run. The YOLO path shown is the
-existing binary YOLO11s experiment in this workspace.
+The comparison below selects the newest CNN run. Replace
+`<binary-yolo-run>` with your binary YOLO training run directory name.
 
 ```bash
 CNN_RUN=$(ls -td src/models/trained/cnn-binary-* | head -n 1)
 docker compose run --rm trainer python evaluation/evaluate_yolo_cnn.py \
-  --yolo models/trained/yolo11s-q8rlrb9r/weights/best.pt \
+  --yolo "models/trained/<binary-yolo-run>/weights/best.pt" \
   --cnn "${CNN_RUN#src/}/best.pt"
 ```
 
@@ -282,7 +316,8 @@ For a host without NVIDIA container support, run the same scripts in the built
 trainer image without requesting a GPU. For example:
 
 ```bash
-docker run --rm -it -v "$PWD/src:/app" "$(docker compose config --images)" python optimization/quantize_model.py
+docker build -t besthackathon-trainer ./src
+docker run --rm -it -v "$PWD/src:/app" besthackathon-trainer python optimization/quantize_model.py
 ```
 
 Exports use the run's `weights/best.pt` and default to static NCHW
@@ -306,13 +341,13 @@ baseline is measured from the same checkpoint and input shape.
 
 The `yolo_polishing` module runs the binary YOLO detector in Intel DL Streamer.
 It can save an annotated MP4 or show a local GStreamer window with `--display`.
-Use a YOLO IR whose labels are `other_vehicle` and `emergency_vehicle`.
+Use a YOLO IR whose labels are `other_vehicle` and `emergency_vehicle`. Save an unannotated [Poznań source clip](https://commons.wikimedia.org/wiki/File:Ambulance_responding_sirens,_in_Poznan_(2019).webm) as `data/ambulance_clips/poznan.mp4` after converting it to MP4, or substitute your own input.
 
 From the repository root, set `MODEL_DIR` to the directory containing the
 detector's XML and BIN and run the same clip twice:
 
 ```bash
-MODEL_DIR=/tmp/local-ai-stream-test.KNOJqH/dls-models/yolo11s
+MODEL_DIR="$PWD/src/models/openvino/yolo11s-binary-best/FP16"
 mkdir -p outputs
 RUN=$(mktemp -d "$PWD/outputs/yolo-polishing.XXXXXX")
 docker run --rm --entrypoint bash -e PYTHONPATH=/app:/opt/intel/dlstreamer/python \
@@ -321,7 +356,7 @@ docker run --rm --entrypoint bash -e PYTHONPATH=/app:/opt/intel/dlstreamer/pytho
     if test -f /opt/intel/dlstreamer/scripts/setup_dls_env.sh; then
       source /opt/intel/dlstreamer/scripts/setup_dls_env.sh
     fi
-    args=(--input /data/ambulance_clips/poznan.mp4 --model /model/yolo11s.xml
+    args=(--input /data/ambulance_clips/poznan.mp4 --model /model/yolo11s-binary-best.xml
           --threshold 0.25 --display-threshold 0.50)
     python3 -m yolo_polishing.run_video "${args[@]}" --output /outputs/yolo.mp4
     python3 -m yolo_polishing.run_video "${args[@]}" --class-memory \

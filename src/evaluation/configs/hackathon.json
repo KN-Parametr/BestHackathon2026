@@ -1,0 +1,50 @@
+{
+  "test_data": "dataset/processed/binary/data.yaml",
+  "exclude_training_data": [
+    "dataset/processed/yolo/data.yaml",
+    "dataset/processed/binary/data.yaml"
+  ],
+  "confidence": 0.5,
+  "candidate_confidence": 0.001,
+  "verifier_confidence": 0.5,
+  "imgsz": 640,
+  "final_model": "YOLO11s More Ordinary",
+  "models": [
+    [
+      "YOLO11n",
+      "models/trained/yolo11n-6rd321js/weights/best.pt"
+    ],
+    [
+      "YOLO11s Balanced",
+      "models/trained/yolo11s-q8rlrb9r/weights/best.pt"
+    ],
+    [
+      "YOLO11s Hard Negative",
+      "fine_tuning/runs/pilot/training/weights/best.pt"
+    ],
+    [
+      "YOLO11s More Ordinary",
+      "fine_tuning/runs/more-ordinary-screened/training/weights/best.pt"
+    ]
+  ],
+  "verifiers": [
+    [
+      "YOLO11s + TinyCNN",
+      "models/trained/cnn-binary-4qpez81w/best.pt"
+    ],
+    [
+      "YOLO11s + ResNet18",
+      "models/trained/cnn-binary-resnet18-nl8d8w3l/best.pt"
+    ]
+  ],
+  "comparison": "outputs/mega-porownanie.lhicwha6",
+  "pipeline_profile": "09-more-ordinary-lights-2s",
+  "pipeline_device": "CPU",
+  "benchmark_clip": "ambulance_clips/dunedin.mp4",
+  "benchmark_repeats": 3,
+  "pipeline_test_clips": [
+    "ambulance_clips/dunedin.mp4",
+    "emergency_clips/police-toronto.mp4",
+    "emergency_clips/fire-toronto.mp4"
+  ]
+}
